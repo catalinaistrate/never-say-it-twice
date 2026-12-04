@@ -78,6 +78,8 @@ SECRET_SHAPES = [
     # a long run of mixed capitals, small letters and digits: almost always a key
     re.compile(r"(?<![A-Za-z0-9/_.-])(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]{24,}(?![A-Za-z0-9/_.-])"),
 ]
+# exactly 40 characters of letters, digits, / and +: the shape of a cloud secret key
+SECRET_SHAPES.append(re.compile(r"(?<![A-Za-z0-9/+_.-])(?=[A-Za-z0-9/+]*\d)(?=[A-Za-z0-9/+]*[a-z])(?=[A-Za-z0-9/+]*[A-Z])(?=[A-Za-z0-9/+]*[/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+_.=-])"))
 # user:password@host in an address; the password may itself hold an @
 URL_PASSWORD = re.compile(r"(://[^/\s:@]+:)[^\s/]+(@)")
 # mysql -pSECRET and friends
@@ -85,7 +87,7 @@ COMMAND_PASSWORD = re.compile(r"(?i)(\b(?:mysql|mysqldump|mariadb|psql|redis-cli
 # NAME=value, "password: value", "the api key is value"
 NAMED_SECRET = re.compile(
     r"(?i)\b([A-Z0-9_]*(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|private[ _-]?key|access[ _-]?key|credentials?)[A-Z0-9_]*)"
-    r"(\s*[=:]\s*|\s+(?:is|was)\s+)"
+    r"(\s*[=:]\s*|\s+(?:is|was)(?:\s*[:=])?\s+|\s+)"
     r"(\"[^\"]{4,}\"|'[^']{4,}'|\S{6,})"
 )
 # NAME_WITH_A_TELLING_WORD=value, the way .env files and shell exports are written
@@ -432,7 +434,7 @@ def as_piece(text: str) -> str:
 def mentioned_in(note: dict, text: str) -> bool:
     """Does free text (a message, a shell command) talk about this note's place or moment?"""
     low = text.lower()
-    if any(re.search(as_piece(p), low) for p in phrases(note)):
+    if any(re.search(r"(?<![\w.-])" + re.escape(p) + r"(?:s|es|ing|ed)?(?![\w-])", low) for p in phrases(note)):
         return True
     for place in places(note):
         start = anchor(place).lower()
@@ -488,6 +490,8 @@ def missing_things(root: Path, text: str) -> list[str]:
         if clean.startswith(("http", "node_modules", "~")):
             continue
         first, last = clean.split("/")[0], clean.split("/")[-1]
+        if re.match(r"^v?\d+(\.\d+)*$", last):
+            continue  # release/1.2, api/v2: a version, not a file
         in_backticks = any(clean in q for q in quoted)
         if not (root / first).exists() and not (in_backticks and FILE_ENDING.search(last)):
             continue
@@ -599,16 +603,48 @@ def related(root: Path, new: dict, notes: list[dict]) -> list[str]:
 RISKY_PATTERN = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*|]|\{\d+,)(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,)")
 
 
-def pattern_problem(pattern: str) -> str:
-    """Why a block pattern is refused, or '' when it is fine."""
+TRIAL_TEXTS = ["a" * 3000 + "!", "a " * 1500, "ab" * 1500 + "!", "word_1 " * 400, "x" * 60 + " " + "a" * 60 + "!"]
+MATCHER = (
+    "import json,re,sys\n"
+    "job=json.load(sys.stdin)\n"
+    "print(json.dumps([i for i,p in enumerate(job['patterns']) if any(re.search(p,t) for t in job['texts'])]))\n"
+)
+
+
+def timed_match(patterns: list[str], texts: list[str], seconds: float) -> list[int] | None:
+    """Which patterns match any of the texts – run in a separate process that is stopped when it takes too long.
+
+    A pattern match cannot be interrupted from inside Python, so a pattern that never ends would hang the hook.
+    Returns None when the time ran out.
+    """
+    try:
+        done = subprocess.run(
+            [sys.executable, "-B", "-S", "-c", MATCHER], input=json.dumps({"patterns": patterns, "texts": texts}),
+            capture_output=True, text=True, timeout=seconds,
+        )
+        return json.loads(done.stdout) if done.returncode == 0 else []
+    except subprocess.TimeoutExpired:
+        return None
+    except (OSError, ValueError):
+        return []
+
+
+# Any group that is repeated a number of times or without end. Plain "(...)?": fine.
+REPEATED_GROUP = re.compile(r"\)\s*(?:[+*]|\{\d+(?:,\d*)?\})")
+
+
+def pattern_problem(pattern: str, trial: bool = False) -> str:
+    """Why a block pattern is refused, or '' when it is fine. With trial, also time it on awkward text."""
     if len(pattern) > 200:
         return "it is longer than 200 characters"
     try:
         re.compile(pattern)
     except re.error as error:
         return f"it is not a valid pattern ({error})"
-    if RISKY_PATTERN.search(pattern):
-        return "it repeats a group that itself repeats or has alternatives, which can make every command hang"
+    if RISKY_PATTERN.search(pattern) or REPEATED_GROUP.search(pattern):
+        return "it repeats a group in brackets, which can make every command hang (write the words out instead)"
+    if trial and timed_match([pattern], TRIAL_TEXTS, 1.5) is None:
+        return "it took too long on a trial text, so it could make every command hang"
     return ""
 
 
@@ -636,6 +672,9 @@ def cmd_add(args) -> int:
     where = [w.replace(",", " ") for w, _ in cleaned_where if w and w != "everywhere"]
     when = [w.lower().replace(",", " ") for w, _ in cleaned_when if w]
 
+    if any("\n" in w or "\r" in w for w in (args.where or []) + (args.when or [])):
+        print("Nothing kept: --where and --when must each be one line.")
+        return 2
     if not text:
         print("Nothing kept: the text is empty.")
         return 2
@@ -656,7 +695,7 @@ def cmd_add(args) -> int:
         print("Nothing kept: --no-edit needs --where, the place that must not be changed.")
         return 2
     if watch:
-        problem = pattern_problem(watch)
+        problem = pattern_problem(watch, trial=True)
         if problem:
             print(f"Nothing kept: the --watch-command pattern was refused because {problem}. Write a simpler one.")
             return 2
@@ -720,7 +759,7 @@ def cmd_block(args) -> int:
         return 2
     if args.command:
         pattern = scrub(args.command.strip(), root)[0]
-        problem = pattern_problem(pattern)
+        problem = pattern_problem(pattern, trial=True)
         if problem:
             print(f"Nothing changed: the pattern was refused because {problem}. Write a simpler one.")
             return 2

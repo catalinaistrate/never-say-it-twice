@@ -131,7 +131,9 @@ class Keeping(Project):
         self.assertNotIn("note", names)
 
     def test_a_line_break_cannot_smuggle_in_a_field(self):
-        self.add("A rule about fonts", "--where", "src\nstatus: ended")
+        code, _ = self.kept("add", "--text", "A rule about fonts", "--why", "x", "--where", "src\nstatus: ended")
+        self.assertEqual(code, 2)
+        self.add("A rule about colours", why="x\nstatus: ended")
         self.assertEqual(len(kept.active_notes(self.root)), 1)
 
     def test_two_saves_at_the_same_moment_keep_both(self):
@@ -202,6 +204,12 @@ class Secrets(Project):
         self.assertNotIn("justsomewords", text)
         self.assertIn("3000", text)
 
+    def test_more_ways_of_writing_a_password(self):
+        cloud = "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"
+        for case, leak in (("the password is: Hunter2secret", "Hunter2secret"), ("set --password hunter2secret", "hunter2secret"),
+                           ("passphrase 'my long phrase'", "my long phrase"), ("secret key " + cloud, cloud)):
+            self.assertNotIn(leak, kept.scrub(case)[0], case)
+
     def test_ordinary_sentences_are_left_alone(self):
         for case in ("Set password: required on all admin pages", "the token: budget is tight",
                      "Rename getUserByIdentifierOrThrow carefully", "Commit 3f569f3a1b2c4d5e6f708192a3b4c5d6e7f80910 broke it"):
@@ -228,6 +236,11 @@ class Places(Project):
         self.assertEqual(self.bash("git commit -m 'latest wording'"), {})
         self.assertEqual(self.bash("echo latest"), {})
         self.assertEqual(self.bash("npm test")["permissionDecision"], "deny")
+
+    def test_a_moment_word_also_fits_its_plural(self):
+        self.add("Run the linter first", "--when", "test")
+        self.assertIn("Run the linter first", self.hook("prompt", prompt="please run the tests")["additionalContext"])
+        self.assertNotIn("Run the linter first", self.hook("prompt", prompt="what is the latest news")["additionalContext"])
 
     def test_a_folder_with_square_brackets(self):
         self.add("Leave the detail page alone", "--where", "app/[id]/**", "--no-edit")
@@ -301,6 +314,32 @@ class Blocking(Project):
         for command in (own + " list; rm -rf src", own + ' add --text "$(cat .env)" --why x', own + " list > out.txt"):
             self.assertNotEqual(self.bash(command).get("permissionDecision"), "allow", command)
 
+    def test_wrapped_and_roundabout_ways_are_stopped_too(self):
+        (self.root / "list.txt").write_text("a\n", encoding="utf-8")
+        for command in ("(rm -rf src/pages/pricing)", "echo $(rm -rf src/pages/pricing)", 'echo "$(rm -rf src/pages/pricing)"',
+                        "echo `rm -rf src/pages/pricing`", "true && (cd src/pages/pricing && touch x)",
+                        "if true; then rm -rf src/pages/pricing; fi", 'bash -c "rm -rf src/pages/pricing"',
+                        "find src/pages/pricing -delete", "git -C . rm -r src/pages/pricing", "cp -t src/pages/pricing list.txt",
+                        "rm -rf src/pages/pri*", "rm -rf src/*/pricing", "cd src/pages && rm -rf p*"):
+            self.assertTrue(self.stopped(self.bash(command)), command)
+
+    def test_printing_a_forbidden_command_is_not_running_it(self):
+        self.assertFalse(self.stopped(self.bash("echo npm install is bad")))
+        self.assertTrue(self.stopped(self.bash("echo ok && npm install")))
+
+    def test_patterns_that_never_end_are_refused_by_a_timed_trial(self):
+        for pattern in ("(.*a){25}b", "(a?){30}a{30}", r"\w+\w+\w+\w+\w+\w+\w+x"):
+            code, out = self.kept("add", "--text", "Slow rule " + pattern, "--why", "x", "--watch-command", pattern)
+            self.assertEqual(code, 2, pattern)
+
+    def test_a_hand_written_endless_pattern_cannot_hang_the_session(self):
+        (self.root / ".claude/kept/slow2.md").write_text(
+            "---\nid: slow2\nkind: rule\nstatus: active\napplies_to: everywhere\nwatch_command: (.*a){25}b\n---\nSlow rule\n",
+            encoding="utf-8")
+        answer = self.bash("echo start; " + "a" * 60)
+        self.assertIn("slow2", answer.get("additionalContext", ""))
+        self.assertTrue(self.stopped(self.bash("npm install")))
+
     def test_the_notes_folder_itself_is_protected(self):
         self.assertTrue(self.stopped(self.bash("rm -rf .claude/kept")))
         self.assertTrue(self.stopped(self.edit(".claude/kept/not-touch.md")))
@@ -335,7 +374,9 @@ class Blocking(Project):
     def test_a_hand_written_hanging_pattern_is_ignored_not_run(self):
         (self.root / ".claude/kept/slow.md").write_text(
             "---\nid: slow\nkind: rule\nstatus: active\napplies_to: everywhere\nwatch_command: (a+)+$\n---\nSlow rule\n", encoding="utf-8")
-        self.assertEqual(self.bash("echo " + "a" * 40 + "!"), {})
+        answer = self.bash("ls " + "a" * 40 + "!")
+        self.assertNotEqual(answer.get("permissionDecision"), "deny")
+        self.assertIn("slow", answer.get("additionalContext", ""))
 
 
 class WhenThingsBreak(Project):
@@ -403,6 +444,7 @@ class StartOfSession(Project):
     def test_no_false_alarm_on_ordinary_sentences(self):
         (self.root / "Makefile").write_text("check:\n\t@echo ok\n", encoding="utf-8")
         self.add("Before a release make sure the changelog is updated")
+        (self.root / "release").mkdir()
         self.add("Merge hotfixes only into release/1.2 and return application/vnd.api+json")
         self.assertNotIn("The code moved", self.hook("session-notes")["additionalContext"])
 

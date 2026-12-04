@@ -14,6 +14,7 @@ A hook never breaks the session: when something goes wrong it says so in one lin
 """
 from __future__ import annotations
 
+import glob as globbing
 import json
 import os
 import re
@@ -297,8 +298,9 @@ def for_helper(root: Path) -> str:
 REMOVES_OR_WRITES = {"rm", "rmdir", "unlink", "touch", "truncate", "chmod", "chown", "tee", "mkdir", "shred", "mv"}
 WRITES_LAST = {"cp", "ln", "install", "rsync", "scp"}
 GIT_CHANGES = {"checkout", "restore", "rm", "mv", "clean", "reset", "apply", "stash", "revert"}
-WRAPPERS = {"sudo", "env", "command", "time", "nice", "nohup", "xargs", "exec"}
-SEPARATORS = {";", "&&", "||", "|", "&", "|&", ";;"}
+WRAPPERS = {"sudo", "env", "command", "time", "nice", "nohup", "xargs", "exec",
+            "if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"}
+SEPARATORS = {";", "&&", "||", "|", "&", "|&", ";;", "(", ")", "((", "))"}
 
 
 def without_quotes(cmd: str) -> str:
@@ -310,7 +312,7 @@ def without_quotes(cmd: str) -> str:
 
 def segments(cmd: str) -> list[list[str]]:
     """The simple commands a shell line is made of, each as its words. Redirections stay as words."""
-    cmd = cmd.replace("\n", " ; ")
+    cmd = cmd.replace("\n", " ; ").replace("`", " ; ")
     try:
         lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -323,6 +325,8 @@ def segments(cmd: str) -> list[list[str]]:
             if current:
                 parts.append(current)
             current = []
+        elif token == "$":
+            continue  # the $ of $( ... ): what is inside is read as its own command
         else:
             current.append(token)
     if current:
@@ -347,6 +351,9 @@ def written_paths(words: list[str]) -> tuple[list[str], str | None]:
     if not plain:
         return targets, None
     verb, rest = os.path.basename(plain[0]), plain[1:]
+    if verb == "git":  # git -C folder ..., git -c setting=value ...
+        while len(rest) >= 2 and rest[0] in ("-C", "-c"):
+            rest = rest[2:]
     args = [w for w in rest if not w.startswith("-")]
     flags = [w for w in rest if w.startswith("-")]
     if verb in ("cd", "pushd"):
@@ -354,7 +361,13 @@ def written_paths(words: list[str]) -> tuple[list[str], str | None]:
     if verb in REMOVES_OR_WRITES:
         targets += args
     elif verb in WRITES_LAST and args:
-        targets.append(args[-1])
+        into = [rest[i + 1] for i, w in enumerate(rest[:-1]) if w in ("-t", "--target-directory")]
+        targets += into or [args[-1]]
+    elif verb == "find" and any(f in ("-delete", "-exec", "-execdir", "-ok") for f in flags):
+        for word in rest:  # the folders find starts from come before its first option
+            if word.startswith("-"):
+                break
+            targets.append(word)
     elif verb == "sed" and any(f.startswith("-i") or f.startswith("--in-place") for f in flags):
         targets += args[1:] if len(args) > 1 else args
     elif verb == "perl" and any(re.match(r"^-[a-zA-Z]*i", f) for f in flags):
@@ -377,9 +390,16 @@ def read_command(root: Path, cmd: str) -> tuple[list[str], list[str]]:
                 if rel is not None:
                     mentions.append(rel)
         for target in targets:
-            rel = kept.relative(root, target, here)
-            if rel is not None:
-                writes.append(rel)
+            found = []
+            if re.search(r"[*?\[]", target):  # rm -rf src/pages/Pri*: what the shell would turn it into
+                try:
+                    found = globbing.glob(str(root / here / target))[:200]
+                except (OSError, re.error):
+                    found = []
+            for path in found or [target]:
+                rel = kept.relative(root, path, here)
+                if rel is not None:
+                    writes.append(rel)
         if change:
             moved = kept.relative(root, change, here)
             here = "" if moved in (None, ".") else moved
@@ -410,6 +430,10 @@ def inner_commands(cmd: str, depth: int = 0) -> list[str]:
         if inner:
             found.append(inner)
             found += inner_commands(inner, depth + 1)
+    if depth == 0:  # "$(...)" and `...` run even inside double quotes
+        for inner in re.findall(r"\$\(([^()]*)\)", cmd) + re.findall(r"`([^`]*)`", cmd):
+            found.append(inner)
+            found += inner_commands(inner, depth + 1)
     return found
 
 
@@ -420,13 +444,34 @@ def touches_notes(rel: str | None) -> bool:
     return rel == ".claude/kept" or rel.startswith(".claude/kept/") or rel == ".claude"
 
 
-def pattern_hits(pattern: str, said: str) -> bool:
-    if not pattern or kept.pattern_problem(pattern):
-        return False
-    try:
-        return bool(re.search(pattern, said[:4000]))
-    except re.error:
-        return False
+def spoken(cmd: str) -> str:
+    """What a command runs, for matching forbidden commands: no quoted text, and nothing that is only printed."""
+    parts = re.split(r"[;&|\n()]+", without_quotes(cmd))
+    return " ; ".join(p.strip() for p in parts if p.strip() and not re.match(r"\s*(echo|printf)\b", p))
+
+
+def forbidden_hits(notes: list[dict], said: str) -> tuple[set[str], list[str]]:
+    """(ids of notes whose forbidden-command pattern matches, ids whose pattern had to be skipped).
+
+    All patterns are matched in one separate process with a time limit: a pattern that never ends
+    cannot hang the session. A pattern that fails the plain check is not run at all.
+    """
+    watched = [n for n in notes if n.get("watch_command")]
+    usable = [n for n in watched if not kept.pattern_problem(n["watch_command"])]
+    skipped = [n["id"] for n in watched if n not in usable]
+    if not usable or not said.strip():
+        return set(), skipped
+    hits = kept.timed_match([n["watch_command"] for n in usable], [said[:4000]], 2.0)
+    if hits is None:  # too slow: find the culprit one by one, with little time each
+        found = set()
+        for note in usable:
+            one = kept.timed_match([note["watch_command"]], [said[:4000]], 0.5)
+            if one is None:
+                skipped.append(note["id"])
+            elif one:
+                found.add(note["id"])
+        return found, skipped
+    return {usable[i]["id"] for i in hits}, skipped
 
 
 # ---------------------------------------------------------------- the moments
@@ -467,17 +512,24 @@ def on_pre_tool(root: Path, data: dict) -> None:
         return
 
     notes = [n for n in kept.active_notes(root) if not kept.is_due(n)]
-    broken, relevant, guards_notes = [], [], False
+    broken, relevant, guards_notes, warning = [], [], False, ""
     if tool == "Bash":
-        said = without_quotes(cmd)
+        said = spoken(cmd)
         writes, mentions = read_command(root, cmd)
-        for inner in inner_commands(cmd):  # bash -c '...' is run, not just said
-            said += " ; " + without_quotes(inner)
+        for inner in inner_commands(cmd):  # bash -c '...' and $(...) are run, not just said
+            said += " ; " + spoken(inner)
             more_writes, more_mentions = read_command(root, inner)
             writes, mentions = writes + more_writes, mentions + more_mentions
         guards_notes = any(touches_notes(w) for w in writes)
+        forbidden, skipped = forbidden_hits(notes, said)
+        if skipped:
+            warning = (
+                "Project memory: the forbidden-command pattern of these notes is too slow or not valid, so it was "
+                "not checked: " + ", ".join(skipped) + ". Tell the person in one line and fix it with "
+                "`KEPT block <id> --command \"<simpler regex>\"`."
+            )
         for note in notes:
-            hit = pattern_hits(note.get("watch_command", ""), said)
+            hit = note["id"] in forbidden
             changes_place = note.get("no_edit") and any(kept.covers(note, w) or kept.holds(note, w) for w in writes)
             if hit or changes_place:
                 broken.append(note)
@@ -501,14 +553,14 @@ def on_pre_tool(root: Path, data: dict) -> None:
     if broken:
         passes = [n for n in broken if kept.allow_is_open(n)]
         if len(passes) == len(broken):
-            say("PreToolUse", "Project memory: let through once, as the person asked: " + "; ".join(n["text"] for n in passes))
-            for note in passes:
-                note["allow_once"] = ""
-                try:
+            try:
+                for note in passes:
+                    note["allow_once"] = ""
                     kept.save_note(root, note)
-                except OSError:
-                    pass
-            return
+                say("PreToolUse", "Project memory: let through once, as the person asked: " + "; ".join(n["text"] for n in passes))
+                return
+            except OSError:
+                pass  # the permission could not be used up, so it does not count: stop as usual
         lines = ["Stopped by project memory. This goes against what was agreed:"]
         lines += ["- " + kept.describe(n) for n in broken]
         lines.append(
@@ -523,6 +575,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
     shown = set(state.get("shown", []))
     fresh = [n for n in relevant if n["id"] not in shown]
     if not fresh:
+        say("PreToolUse", warning)
         return
     text = "\n".join(fitted(fresh, 6000))
     lesson_for_command = tool == "Bash" and any(n["kind"] == "lesson" for n in fresh)
@@ -534,7 +587,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
             "If it does not fit, change it, or tell the person in one line."
         )
     else:
-        say("PreToolUse", "Project memory – notes for this place or moment:\n" + text)
+        say("PreToolUse", "Project memory – notes for this place or moment:\n" + text + ("\n\n" + warning if warning else ""))
     state["shown"] = sorted(shown | {n["id"] for n in fresh})
     save_state(session, state)
 
@@ -546,7 +599,7 @@ def on_tool_failed(root: Path, data: dict) -> None:
     if not cmd or LOOKING_AROUND.search(cmd) or is_own_command(cmd):
         return
     session = str(data.get("session_id", ""))
-    lessons = [n for n in kept.active_notes(root) if n["kind"] == "lesson" and kept.mentioned_in(n, without_quotes(cmd))]
+    lessons = [n for n in kept.active_notes(root) if n["kind"] == "lesson" and kept.mentioned_in(n, spoken(cmd))]
     if lessons:
         say("PostToolUseFailure", "Project memory – learned earlier about this:\n" + "\n".join(fitted(lessons, 4000)))
     state = load_state(session)
