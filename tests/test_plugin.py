@@ -340,6 +340,11 @@ class Blocking(Project):
         self.assertIn("slow2", answer.get("additionalContext", ""))
         self.assertTrue(self.stopped(self.bash("npm install")))
 
+    def test_lifting_a_block_always_asks_the_person(self):
+        own = f"python3 {SCRIPTS / 'kept.py'} --project {self.root}"
+        for command in (own + " allow-once leave-pricing-page-alone", "true; " + own + " allow-once leave-pricing-page-alone"):
+            self.assertEqual(self.bash(command).get("permissionDecision"), "ask", command)
+
     def test_the_notes_folder_itself_is_protected(self):
         self.assertTrue(self.stopped(self.bash("rm -rf .claude/kept")))
         self.assertTrue(self.stopped(self.edit(".claude/kept/not-touch.md")))

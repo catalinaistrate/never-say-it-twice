@@ -4,6 +4,9 @@ Newest first. Each line: what was decided, when, and why.
 
 ## 4 Dec 2026
 
+- **Lifting a block once always asks the owner.** The plugin makes Claude Code show a confirmation for it, whatever permissions are set, so a block is never lifted silently.
+- **Say openly what a block is.** The README states: edits to files are stopped firmly; shell commands are stopped as far as they can be read (a guard rail, not a lock).
+
 - **Fix everything both reviewers found** (their merged list, 1–17), in this order: failing silently first, then secrets, the walk-around of blocks and the size limit, with automatic tests alongside; then contradictions, wrong folder, permissions that never close, slow patterns, shell blocking, false alarms, lost notes, who said it, the nudge; small things last. Afterwards: run the test rig again and send both reviewers again on the mid model.
 
 - **Lower models where possible.** The engineer reviewers run on the mid model by default; the test rig's sessions run on the mid model; simple re-checks use the smallest one. The top model is for design and for judging findings. Say which model before starting helpers. (The first reviewer run on 4 Dec 2026 used the top model – started before this was said.)

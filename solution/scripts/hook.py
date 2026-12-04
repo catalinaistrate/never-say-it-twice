@@ -162,6 +162,11 @@ def stop(reason: str) -> None:
         "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}), flush=True)
 
 
+def ask(reason: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": reason}}), flush=True)
+
+
 def allow(reason: str) -> None:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": reason}}), flush=True)
@@ -507,6 +512,10 @@ def on_pre_tool(root: Path, data: dict) -> None:
     session = str(data.get("session_id", ""))
     cmd = str(tool_input.get("command", "")) if tool == "Bash" else ""
 
+    if tool == "Bash" and "allow-once" in cmd and KEPT.name in cmd:
+        # Lifting a block is the person's call, every time: never let through without them seeing it.
+        ask("Project memory: this lifts a block for one action. Allow it only if you asked for this exception.")
+        return
     if tool == "Bash" and is_own_command(cmd):
         allow("The project memory plugin's own command.")
         return
@@ -566,7 +575,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
         lines.append(
             "Do not look for another way to do the same thing. Tell the person in one line what stopped you and why. "
             f"Only if they have said in this conversation to do it anyway: run `{command(root)} allow-once <id>` "
-            "on its own and repeat the action. If the note is simply over, propose ending it."
+            "on its own (the person is asked to confirm it) and repeat the action. If the note is simply over, propose ending it."
         )
         stop("\n".join(lines))
         return

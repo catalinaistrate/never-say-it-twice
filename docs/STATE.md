@@ -31,6 +31,4 @@ Known limits:
 
 ## Open
 
-- Should lifting a block once ask the owner each time (today Claude can do it when it judges the owner said so)?
-- Say in the README that a shell block is a guard rail, not a lock?
 - Author name, licence and marketplace owner name for the plugin's description files.
