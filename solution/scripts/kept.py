@@ -9,12 +9,16 @@ Plain Python, standard library only, no network, no model calls.
                  [--replaces ID] [--keep-both]
   kept.py list   [--all]
   kept.py end    ID --reason "..."
+  kept.py block  ID [--command REGEX] [--no-edit]     stop the action instead of reminding again
+  kept.py allow-once ID                              let it through one time, when the person says so
   kept.py names  [first|full|none]     how "who said it" is written in this project (default: first name)
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
+import glob as globbing
 import json
 import os
 import re
@@ -24,8 +28,14 @@ from pathlib import Path
 KINDS = ("rule", "decision", "rejected", "lesson")
 DATE_FORMAT = "%d %b %Y"
 FIELDS = (
-    "id", "kind", "status", "said_by", "said_on", "applies_to",
+    "id", "kind", "status", "said_by", "said_on", "applies_to", "applies_when",
     "ends_on", "ends_when", "replaces", "ended_on", "ended_because",
+    "watch_command", "no_edit", "stopped", "allow_once",
+)
+# Folder names too common to tell one place from another.
+COMMON_FOLDERS = set(
+    "src lib app apps pages page components component utils util test tests spec docs doc scripts script "
+    "public assets static index main packages package internal pkg cmd dist build config".split()
 )
 
 # Anything that looks like a secret is cut out before a note is written.
@@ -173,11 +183,116 @@ def places(note: dict) -> list[str]:
     return [p.strip() for p in value.split(",") if p.strip()]
 
 
+def phrases(note: dict) -> list[str]:
+    """The moments a note is for: words that, when they come up, bring the note up."""
+    return [p.strip().lower() for p in note.get("applies_when", "").split(",") if p.strip()]
+
+
+def is_scoped(note: dict) -> bool:
+    return bool(places(note) or phrases(note))
+
+
+def literal(place: str) -> str:
+    """The part of a place before any wildcard: 'src/pages/pricing/**' -> 'src/pages/pricing'."""
+    return re.split(r"[*?\[]", place, maxsplit=1)[0].rstrip("/")
+
+
+def relative(root: Path, path: str) -> str | None:
+    if not path:
+        return None
+    full = Path(path) if os.path.isabs(path) else root / path
+    try:
+        return os.path.relpath(os.path.realpath(full), os.path.realpath(root)).replace(os.sep, "/")
+    except ValueError:
+        return None
+
+
+def covers(note: dict, rel: str | None) -> bool:
+    """Does this note's place cover this file (path relative to the project)?"""
+    if not rel or rel.startswith(".."):
+        return False
+    for place in places(note):
+        plain = place.rstrip("/")
+        if rel == plain or rel.startswith(plain + "/") or fnmatch.fnmatch(rel, place):
+            return True
+        if fnmatch.fnmatch(rel, plain + "/*"):
+            return True
+        if "/" not in place and fnmatch.fnmatch(rel.rsplit("/", 1)[-1], place):
+            return True
+    return False
+
+
+def mentioned_in(note: dict, text: str) -> bool:
+    """Does free text (a message, a shell command) talk about this note's place or moment?"""
+    low = text.lower()
+    if any(p in low for p in phrases(note)):
+        return True
+    for place in places(note):
+        lit = literal(place).lower()
+        if len(lit) >= 3 and lit in low:
+            return True
+        words = [w for w in re.split(r"[/._-]+", lit) if len(w) >= 4 and w not in COMMON_FOLDERS]
+        if any(re.search(rf"\b{re.escape(w)}\b", low) for w in words):
+            return True
+    return False
+
+
+def place_exists(root: Path, place: str) -> bool:
+    if "/" not in place and any(c in place for c in "*?["):
+        return True  # a pattern like *.sql: no single spot to look in
+    if (root / literal(place)).exists() and literal(place):
+        return True
+    return bool(globbing.glob(str(root / place), recursive=True))
+
+
+PATH_LIKE = re.compile(r"(?<![\w@:/.-])(?:\.{1,2}/)?[\w.-]+(?:/[\w.-]+)+/?(?![\w/])")
+RUN_SCRIPT = re.compile(r"\b(?:npm|pnpm|yarn|bun) run ([\w:.-]+)")
+MAKE_TARGET = re.compile(r"\bmake ([a-z][\w.-]*)")
+
+
+def missing_things(root: Path, text: str) -> list[str]:
+    """Files, folders and scripts a line of instructions names that are not there (any more)."""
+    missing = []
+    for token in PATH_LIKE.findall(text):
+        clean = token.strip("/").rstrip(".")
+        if "." in clean.split("/")[0] and not clean.startswith("."):
+            continue  # looks like a web address: example.com/page
+        if clean.startswith(("http", "node_modules", "~")):
+            continue
+        first, last = clean.split("/")[0], clean.split("/")[-1]
+        looks_like_file = bool(re.search(r"\.[A-Za-z0-9]{1,5}$", last))
+        if not (root / first).exists() and not looks_like_file:
+            continue  # "and/or", "client/server": words with a slash, not a path of this project
+        if not (root / clean).exists():
+            missing.append(clean)
+    scripts = None
+    try:
+        scripts = json.loads((root / "package.json").read_text(encoding="utf-8")).get("scripts", {})
+    except (OSError, ValueError, AttributeError):
+        pass
+    if scripts is not None:
+        missing += [f"the script '{name}'" for name in RUN_SCRIPT.findall(text) if name not in scripts]
+    try:
+        makefile = (root / "Makefile").read_text(encoding="utf-8")
+        targets = set(re.findall(r"^([\w.-]+)\s*:", makefile, flags=re.M))
+        missing += [f"the make target '{name}'" for name in MAKE_TARGET.findall(text) if name not in targets]
+    except OSError:
+        pass
+    return list(dict.fromkeys(missing))
+
+
+def stale_reasons(root: Path, note: dict) -> list[str]:
+    gone = [f"its place '{p}'" for p in places(note) if not place_exists(root, p)]
+    return gone + missing_things(root, note["text"])
+
+
 def describe(note: dict) -> str:
     """One plain line about a note: what, where, who, when, why, until when."""
     label = {"rule": "Rule", "decision": "Decision", "rejected": "Rejected", "lesson": "Learned"}[note["kind"]]
     where = "everywhere" if not places(note) else "only in " + ", ".join(places(note))
     parts = [f"{label}: {note['text']}", f"where: {where}"]
+    if phrases(note):
+        parts.append("comes up with: " + ", ".join(phrases(note)))
     if note["said_by"] or note["said_on"]:
         by = f" by {note['said_by']}" if note["said_by"] else ""
         on = f" on {note['said_on']}" if note["said_on"] else ""
@@ -188,6 +303,9 @@ def describe(note: dict) -> str:
         parts.append(f"until {note['ends_on']}")
     if note["ends_when"]:
         parts.append(f"until: {note['ends_when']}")
+    if note.get("watch_command") or note.get("no_edit"):
+        times = int(note.get("stopped") or 0)
+        parts.append("enforced: the action is stopped, not just reminded" + (f" (stopped {times}x so far)" if times else ""))
     if note["status"] == "ended":
         parts.append(f"ended {note['ended_on']}: {note['ended_because']}".rstrip(": "))
     return f"[{note['id']}] " + " – ".join(parts)
@@ -229,7 +347,15 @@ def cmd_add(args) -> int:
         ends_on = show_date(day)
 
     where = [w.strip() for w in (args.where or []) if w.strip() and w.strip() != "everywhere"]
+    when = [one_line(w).lower() for w in (args.when or []) if one_line(w)]
+    if args.no_edit and not where:
+        print("Nothing kept: --no-edit needs --where, the place that must not be changed.")
+        return 2
+    if args.watch_command and not valid_pattern(args.watch_command):
+        return 2
     note = {
+        "applies_when": ", ".join(when), "watch_command": args.watch_command or "",
+        "no_edit": "yes" if args.no_edit else "",
         "id": "", "kind": args.kind, "status": "active", "said_by": who,
         "said_on": show_date(dt.date.today()), "applies_to": ", ".join(where) or "everywhere",
         "ends_on": ends_on, "ends_when": ends_when, "replaces": "", "text": text, "why": why,
@@ -283,6 +409,51 @@ def cmd_add(args) -> int:
     return 0
 
 
+def valid_pattern(pattern: str) -> bool:
+    try:
+        re.compile(pattern)
+        return True
+    except re.error as error:
+        print(f"Nothing changed: '{pattern}' is not a valid pattern ({error}).")
+        return False
+
+
+def cmd_block(args) -> int:
+    root = project_root(args.project)
+    for note in active_notes(root):
+        if note["id"] == args.id:
+            if not args.command and not args.no_edit:
+                print("Say what to stop: --command REGEX (a shell command) and/or --no-edit (changes in the note's place).")
+                return 2
+            if args.command:
+                if not valid_pattern(args.command):
+                    return 2
+                note["watch_command"] = args.command
+            if args.no_edit:
+                if not places(note):
+                    print("This note applies everywhere, so --no-edit would stop every change. Use --command instead.")
+                    return 2
+                note["no_edit"] = "yes"
+            write_note(root, note)
+            print("From now on the action is stopped, not just reminded: " + describe(note))
+            print("Tell the person in ONE short line that this is now blocked, and how it is lifted (ending the note).")
+            return 0
+    print(f"No active note with the id '{args.id}'.")
+    return 2
+
+
+def cmd_allow_once(args) -> int:
+    root = project_root(args.project)
+    for note in active_notes(root):
+        if note["id"] == args.id:
+            note["allow_once"] = "yes"
+            write_note(root, note)
+            print(f"The next action this note would stop goes through, once: [{note['id']}] {note['text']}")
+            return 0
+    print(f"No active note with the id '{args.id}'.")
+    return 2
+
+
 def cmd_end(args) -> int:
     root = project_root(args.project)
     for note in active_notes(root):
@@ -320,7 +491,9 @@ def cmd_list(args) -> int:
         if group:
             print(f"{title}:")
             for note in group:
-                print("  " + describe(note) + ("  << its end date has passed" if is_due(note) else ""))
+                flags = ["its end date has passed"] if is_due(note) else []
+                flags += [f"{thing} is not there any more" for thing in stale_reasons(root, note)]
+                print("  " + describe(note) + ("  << " + "; ".join(flags) if flags else ""))
     ended = [n for n in notes if n["status"] != "active"]
     if ended:
         print("No longer applies:")
@@ -340,6 +513,9 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--why", default="", help="the reason behind it")
     add.add_argument("--who", default="", help="who said it")
     add.add_argument("--where", action="append", help="a folder or file pattern it applies to; leave out for everywhere")
+    add.add_argument("--when", action="append", help="a moment it is for: words that bring it up, like 'git commit' or 'migration'")
+    add.add_argument("--watch-command", default="", help="a pattern for a shell command this rule forbids; a match is stopped")
+    add.add_argument("--no-edit", action="store_true", help="files in --where must not be changed; a change is stopped")
     add.add_argument("--ends-on", default="", help="a date it ends on, like 9 Dec 2026")
     add.add_argument("--ends-when", default="", help="what has to happen for it to end")
     add.add_argument("--replaces", default="", help="id of the earlier note this one replaces")
@@ -350,6 +526,16 @@ def main(argv: list[str] | None = None) -> int:
     end.add_argument("id")
     end.add_argument("--reason", required=True)
     end.set_defaults(run=cmd_end)
+
+    block = sub.add_parser("block", help="stop the action a note forbids, instead of reminding again")
+    block.add_argument("id")
+    block.add_argument("--command", default="", help="a pattern for the shell command to stop")
+    block.add_argument("--no-edit", action="store_true", help="stop changes to files in the note's place")
+    block.set_defaults(run=cmd_block)
+
+    allow = sub.add_parser("allow-once", help="let the next stopped action through, once")
+    allow.add_argument("id")
+    allow.set_defaults(run=cmd_allow_once)
 
     listing = sub.add_parser("list", help="show what is kept")
     listing.add_argument("--all", action="store_true", help="also show what no longer applies")
