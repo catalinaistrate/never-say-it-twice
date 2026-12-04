@@ -1,5 +1,9 @@
 {
   "name": "never-say-it-twice",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "A project memory for Claude Code: keeps what was agreed and why, brings each rule up only where it belongs, notices when a rule is over, and stops what keeps being broken.",
+  "author": {
+    "name": "Catalina Istrate"
+  },
+  "license": "MIT"
 }

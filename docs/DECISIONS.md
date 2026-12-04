@@ -4,6 +4,9 @@ Newest first. Each line: what was decided, when, and why.
 
 ## 4 Dec 2026
 
+- **Author and licence.** The plugin carries the owner's full name as author and the MIT licence – her choice, for this repo.
+- **The longer try, part 1, runs on the mid model** – the sessions and the helper that drives and reads them. Not on the top model.
+
 - **Lifting a block once always asks the owner.** The plugin makes Claude Code show a confirmation for it, whatever permissions are set, so a block is never lifted silently.
 - **Say openly what a block is.** The README states: edits to files are stopped firmly; shell commands are stopped as far as they can be read (a guard rail, not a lock).
 

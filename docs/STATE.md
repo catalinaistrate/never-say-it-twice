@@ -23,7 +23,6 @@ Known limits:
 - Our own README (the hand-in check fails until it replaces the brief).
 - A longer try on a real public project, working as on a normal day; fix what that shows.
 - Demo video (up to 3 minutes) and our own public repo – both need a go.
-- Author name and licence in the plugin's description file (the validator warns).
 
 ## Later (after 9 Dec 2026)
 
@@ -31,4 +30,4 @@ Known limits:
 
 ## Open
 
-- Author name, licence and marketplace owner name for the plugin's description files.
+- None right now; see `docs/DECISIONS.md`.

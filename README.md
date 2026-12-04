@@ -137,3 +137,7 @@ python3 rig/run.py --tries 3
 ## How it was built
 
 By one person who is not an engineer, working with Claude Code, in one evening and the days after. The design came from months of writing such rules by hand. Two reviewer agents, written for this repo, read and ran the code twice; their findings and what was done about each are in the work log and in `docs/STATE.md`. No code from before kick-off was used.
+
+## Licence
+
+MIT – see `LICENSE`.
