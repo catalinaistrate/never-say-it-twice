@@ -1,0 +1,27 @@
+# Decisions
+
+Newest first. Each line: what was decided, when, and why.
+
+## 4 Dec 2026
+
+- **Names in notes: each project chooses, first name by default.** A project can switch to full names or no names. Why: a public project would otherwise put full names on GitHub.
+- **Work is committed on this Mac as we go.** The challenge wants the history as it happened. Still nothing to GitHub without a clear go.
+- **Goal: a plugin we use ourselves, not a prize.** We try the challenge and keep the plugin. Design for a real working day first, the scoring second.
+- **Design agreed.** The plugin: listens for decisions and corrections and keeps a short note (the rule, who, when, why, where it applies, when it ends); one note per rule, a new one replaces a contradicting old one; brings a rule up only where it belongs; notices when a rule is over; learns the command that works after one fails; blocks a rule broken twice; never keeps keys, passwords or emails.
+- **Additions 1–7 go in now:**
+  1. Say when a new request clashes with an earlier decision, instead of silently replacing it.
+  2. Remember what was rejected, and why, so it is never proposed again.
+  3. Keep a limit exactly as wide as it was said; ask once when the scope is unclear.
+  4. Bring the rules back after a long conversation is summarised.
+  5. Pass the rules to helper agents.
+  6. One line when something is kept, so a wrong reading is caught at once.
+  7. "What do you remember?" – one list of everything kept, in plain words.
+- **Later, after 9 Dec 2026:** 8. Put a rule in the right project when it is said from another folder. Useful with several projects in one session; harder to build, and the challenge test uses one project.
+- **No extra AI account or keys.** Claude in the session does the understanding; the plugin is small scripts that tell it when to act and that keep the notes tidy.
+- **Nothing goes to GitHub without a clear go.**
+
+## Open
+
+- Whether the plugin replaces the hand-built reminders and decision files once it is installed in a real project – decided at first install.
+- The name automatic changes are signed with.
+- Names inside the rule text itself ("Dana is rewriting it") are kept as said; only "who said it" follows the project's choice.
