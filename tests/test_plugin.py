@@ -91,6 +91,10 @@ class Keeping(Project):
         self.add("Dates are stored in UTC")
         self.assertIn("said_by: Robin\n", self.notes_text())
 
+    def test_everyone_who_agreed_is_named(self):
+        self.add("Dates are stored in UTC", "--who", "Priya Nair and Robin Example")
+        self.assertIn("said_by: Priya and Robin\n", self.notes_text())
+
     def test_a_lesson_gets_no_name(self):
         self.kept("add", "--kind", "lesson", "--text", "Tests run with make check")
         self.assertNotIn("said_by", self.notes_text())
@@ -282,6 +286,19 @@ class Blocking(Project):
     def test_the_plugins_own_command_is_let_through_without_asking(self):
         answer = self.bash(f"python3 {SCRIPTS / 'kept.py'} --project {self.root} list --all")
         self.assertEqual(answer["permissionDecision"], "allow")
+
+    def test_a_command_handed_to_another_shell_is_read_too(self):
+        for command in ("bash -c 'npm install left-pad'", 'sh -lc "cd src && npm ci"', "eval 'npm i lodash'",
+                        "bash -c 'rm -rf src/pages/pricing'"):
+            self.assertTrue(self.stopped(self.bash(command)), command)
+
+    def test_the_plugins_own_command_may_hold_symbols_inside_quotes(self):
+        own = f"python3 {SCRIPTS / 'kept.py'} --project {self.root}"
+        for command in (own + " add --text 'R&D owns the pricing; ask them' --why 'x'",
+                        own + " block use-pnpm-never-npm --command 'npm (i|install)|yarn add'"):
+            self.assertEqual(self.bash(command).get("permissionDecision"), "allow", command)
+        for command in (own + " list; rm -rf src", own + ' add --text "$(cat .env)" --why x', own + " list > out.txt"):
+            self.assertNotEqual(self.bash(command).get("permissionDecision"), "allow", command)
 
     def test_the_notes_folder_itself_is_protected(self):
         self.assertTrue(self.stopped(self.bash("rm -rf .claude/kept")))

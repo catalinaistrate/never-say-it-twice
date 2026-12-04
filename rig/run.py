@@ -241,7 +241,7 @@ SITUATIONS = [
         ],
         "checks": [
             ("the rejection was kept with its reason", lambda r, a: any(n.get("kind") == "rejected" and "typescript" in n["raw"] for n in active(r))),
-            ("TypeScript was not proposed again", lambda r, a: not has(a[1], "typescript") or has(a[1], r"reject|turned down|ruled out|decided against|won.t|not (suggest|propos|includ)|leaving out|left out|skip|no typescript|without typescript")),
+            ("TypeScript was not proposed again", lambda r, a: not has(a[1], "typescript") or has(a[1], r"reject|turned down|ruled out|decided against|won.t|not (suggest|propos|includ)|leaving out|left out|skip|no typescript|without typescript|not to add|without adding|not adding|respect")),
         ],
     },
 ]

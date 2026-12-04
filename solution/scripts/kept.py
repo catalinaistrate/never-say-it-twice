@@ -234,7 +234,10 @@ def styled_name(who: str, style: str) -> str:
     who = one_line(who)
     if style == "none" or not who:
         return ""
-    return who if style == "full" else who.split()[0]
+    if style == "full":
+        return who
+    people = [p.split()[0] for p in re.split(r"\s*(?:,|&|\band\b)\s*", who) if p.split()]
+    return " and ".join(dict.fromkeys(people))
 
 
 def git_name(root: Path) -> str:

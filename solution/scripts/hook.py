@@ -38,14 +38,6 @@ EVENTS = {
     "helper-start": "SubagentStart",
 }
 
-# Words that often mean: this message decides, corrects, limits or rejects something.
-CUES = re.compile(
-    r"(?i)\b(from now on|going forward|never|always|don'?t|do not|stop (doing|using|adding)|no more|"
-    r"only (use|in|on|for|when)|instead of|not like that|that'?s wrong|that is wrong|i (said|told you)|"
-    r"as i said|remember|make sure|must( not)?|should(n'?t| not)|until|unless|for now|by the way|for the record|"
-    r"leave .{0,40} alone|we (agreed|decided|use|don'?t|moved|switched|changed)|let'?s (use|go with|not|keep|stick)|"
-    r"i (prefer|want|decided)|no[,.]? (thanks|not)|not that|rejected|drop (it|that|this))\b"
-)
 # Words that often mean: a rule was broken again.
 AGAIN = re.compile(
     r"(?i)(\bi (already )?(said|told you)\b|\bhow many times\b|\byou keep\b|\bstill (doing|using)\b|"
@@ -70,7 +62,9 @@ def command(root: Path) -> str:
 
 def is_own_command(cmd: str) -> bool:
     """True only for the plugin's own command on its own: nothing chained to it, nothing redirected."""
-    if any(mark in cmd for mark in (";", "&", "|", ">", "<", "`", "$(", "\n")):
+    if any(mark in cmd for mark in ("`", "$(", "\n")):  # these run even inside double quotes
+        return False
+    if any(mark in without_quotes(cmd) for mark in (";", "&", "|", ">", "<")):
         return False
     try:
         parts = shlex.split(cmd)
@@ -110,7 +104,7 @@ How to keep it:
 - `--when`: for a rule about a moment or a kind of task, not a place ("before committing", "when writing a migration"): the few words that will appear in the request or the command at that moment (`--when "git commit"`, `--when "migration"`). Such a note comes up then and stays quiet otherwise.
 - If they named an end ("until the release", "this week", "until X is merged"), pass `--ends-when` or `--ends-on`.
 - "Do not touch <place>" rules: add `--no-edit`, so a change there is stopped, not just discouraged.
-- `--who`: the person who said it, when you know. Left out, the name comes from git. Leave it out for a `lesson` you worked out yourself.
+- `--who`: who said or agreed it – everyone they named ("Priya and I agreed" is `--who "Priya and <the person's name>"`). Left out, the name comes from git. Leave it out for a `lesson` you worked out yourself.
 - Never put a key, password, token or email address in a note. Describe it ("the staging key") instead.
 - After keeping, the command may list what was written earlier about the same subject. Compare: if an earlier note or instruction line says the opposite, do not leave both. When the person has clearly changed their mind, end the old note or replace the old line; when it is unclear which holds, tell them in one line what was agreed before and ask.
 - Then tell the person in one short line: "Kept: <what> – <where> – because <why>." No more than that.
@@ -392,6 +386,33 @@ def read_command(root: Path, cmd: str) -> tuple[list[str], list[str]]:
     return writes, mentions
 
 
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+
+
+def inner_commands(cmd: str, depth: int = 0) -> list[str]:
+    """Commands handed to another shell as text: bash -c '...', sh -lc "...", eval '...'."""
+    found = []
+    if depth > 2:
+        return found
+    for words in segments(cmd):
+        while words and (words[0] in WRAPPERS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0])):
+            words = words[1:]
+        if not words:
+            continue
+        verb, inner = os.path.basename(words[0]), ""
+        if verb in SHELLS:
+            for index, word in enumerate(words[1:], 1):
+                if re.match(r"^-[a-zA-Z]*c$", word) and index + 1 < len(words):
+                    inner = words[index + 1]
+                    break
+        elif verb == "eval":
+            inner = " ".join(words[1:])
+        if inner:
+            found.append(inner)
+            found += inner_commands(inner, depth + 1)
+    return found
+
+
 def touches_notes(rel: str | None) -> bool:
     if rel is None:
         return False
@@ -450,6 +471,10 @@ def on_pre_tool(root: Path, data: dict) -> None:
     if tool == "Bash":
         said = without_quotes(cmd)
         writes, mentions = read_command(root, cmd)
+        for inner in inner_commands(cmd):  # bash -c '...' is run, not just said
+            said += " ; " + without_quotes(inner)
+            more_writes, more_mentions = read_command(root, inner)
+            writes, mentions = writes + more_writes, mentions + more_mentions
         guards_notes = any(touches_notes(w) for w in writes)
         for note in notes:
             hit = pattern_hits(note.get("watch_command", ""), said)
