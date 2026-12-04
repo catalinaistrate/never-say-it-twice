@@ -4,6 +4,10 @@ Newest first. Each line: what was decided, when, and why.
 
 ## 4 Dec 2026
 
+- **Lower models where possible.** The engineer reviewers run on the mid model by default; the test rig's sessions run on the mid model; simple re-checks use the smallest one. The top model is for design and for judging findings. Say which model before starting helpers. (The first reviewer run on 4 Dec 2026 used the top model – started before this was said.)
+- **Two engineer reviewers, kept in this repo** (`.claude/agents/`): the breaker (looks for what breaks, by running it) and the craftsman (questions the technical choices). They read and propose; the owner picks what is fixed.
+- **Test rig before more features** (`rig/run.py`): staged situations, three tries each, checked by plain code. Only throwaway projects the rig makes and deletes – never a real project, never member or client data.
+
 - **Names in notes: each project chooses, first name by default.** A project can switch to full names or no names. Why: a public project would otherwise put full names on GitHub.
 - **Work is committed on this Mac as we go.** The challenge wants the history as it happened. Still nothing to GitHub without a clear go.
 - **Goal: a plugin we use ourselves, not a prize.** We try the challenge and keep the plugin. Design for a real working day first, the scoring second.
