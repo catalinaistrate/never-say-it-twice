@@ -2,16 +2,19 @@
 """kept: the note store of the plugin.
 
 One small file per thing worth keeping, in <project>/.claude/kept/.
-Plain Python, standard library only, no network, no model calls.
+Plain Python (3.9 or newer), standard library only, no network, no model calls.
 
-  kept.py add    --kind rule --text "..." --why "..." [--who NAME] [--where GLOB ...]
+  kept.py add    --kind rule --text "..." --why "..." [--who NAME] [--where PLACE ...] [--when WORDS ...]
                  [--ends-on "9 Dec 2026"] [--ends-when "the redesign is merged"]
-                 [--replaces ID] [--keep-both]
+                 [--no-edit] [--watch-command REGEX] [--replaces ID]
   kept.py list   [--all]
   kept.py end    ID --reason "..."
   kept.py block  ID [--command REGEX] [--no-edit]     stop the action instead of reminding again
   kept.py allow-once ID                              let it through one time, when the person says so
-  kept.py names  [first|full|none]     how "who said it" is written in this project (default: first name)
+  kept.py names  [first|full|none]                   how "who said it" is written here (default: first name)
+
+Every command takes --project FOLDER before the command name; without it the project is found
+from CLAUDE_PROJECT_DIR, or by walking up from the current folder.
 """
 from __future__ import annotations
 
@@ -22,57 +25,200 @@ import glob as globbing
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 KINDS = ("rule", "decision", "rejected", "lesson")
+LABELS = {"rule": "Rule", "decision": "Decision", "rejected": "Rejected", "lesson": "Learned"}
 DATE_FORMAT = "%d %b %Y"
 FIELDS = (
     "id", "kind", "status", "said_by", "said_on", "applies_to", "applies_when",
     "ends_on", "ends_when", "replaces", "ended_on", "ended_because",
-    "watch_command", "no_edit", "stopped", "allow_once",
+    "watch_command", "no_edit", "allow_once",
 )
+NAME_STYLES = ("first", "full", "none")
+ALLOW_ONCE_MINUTES = 30
+# File systems that treat Pricing and pricing as the same folder.
+FOLD_CASE = sys.platform in ("darwin", "win32")
+
 # Folder names too common to tell one place from another.
 COMMON_FOLDERS = set(
     "src lib app apps pages page components component utils util test tests spec docs doc scripts script "
     "public assets static index main packages package internal pkg cmd dist build config".split()
 )
-
-# Anything that looks like a secret is cut out before a note is written.
-SECRET_PATTERNS = [
-    re.compile(r"sk-(?:ant-)?[A-Za-z0-9_-]{20,}"),
-    re.compile(r"(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
-    re.compile(r"npm_[A-Za-z0-9]{30,}"),
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
-    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),
-    re.compile(r"[Bb]earer\s+[A-Za-z0-9._~+/-]{20,}"),
-    re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"),
-    re.compile(
-        r"(?i)\b([A-Z0-9_]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[A-Z0-9_]*)"
-        r"(\s*[=:]\s*)(['\"]?)[^\s'\"]{6,}\3"
-    ),
-]
-EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-
+# Words that say nothing about the subject of a sentence.
 STOP_WORDS = set(
     "a an the and or but if then of to in on at for from with without by is are be was were it this that "
     "these those we you i they he she do does did not no never always only use using used run runs "
     "should must can will may any all every each when until while as so than into out up".split()
 )
+# Left out of a note's file name – but "not", "no" and "never" stay, so the name does not say the opposite.
+NAME_SKIP = STOP_WORDS - {"not", "no", "never", "without", "only", "always"}
+
+
+# ---------------------------------------------------------------- secrets
+
+# Shapes of well-known keys and tokens. Cut out wherever they appear.
+SECRET_SHAPES = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"),
+    re.compile(r"sk-(?:ant-|proj-|test-|live-)?[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}"),
+    re.compile(r"\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{15,}"),
+    re.compile(r"\bnpm_[A-Za-z0-9]{30,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[abeprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"hooks\.slack\.com/services/[A-Za-z0-9/_-]+"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}"),
+    re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}"),
+    # a long run of mixed capitals, small letters and digits: almost always a key
+    re.compile(r"(?<![A-Za-z0-9/_.-])(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]{24,}(?![A-Za-z0-9/_.-])"),
+]
+# user:password@host in an address; the password may itself hold an @
+URL_PASSWORD = re.compile(r"(://[^/\s:@]+:)[^\s/]+(@)")
+# mysql -pSECRET and friends
+COMMAND_PASSWORD = re.compile(r"(?i)(\b(?:mysql|mysqldump|mariadb|psql|redis-cli)\b[^\n|;&]*?\s(?:-p|--password=|-a\s+))(\S{4,})")
+# NAME=value, "password: value", "the api key is value"
+NAMED_SECRET = re.compile(
+    r"(?i)\b([A-Z0-9_]*(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|private[ _-]?key|access[ _-]?key|credentials?)[A-Z0-9_]*)"
+    r"(\s*[=:]\s*|\s+(?:is|was)\s+)"
+    r"(\"[^\"]{4,}\"|'[^']{4,}'|\S{6,})"
+)
+# NAME_WITH_A_TELLING_WORD=value, the way .env files and shell exports are written
+ENV_SECRET = re.compile(r"\b([A-Z][A-Z0-9_]*(?:PASS|PWD|SECRET|TOKEN|KEY|AUTH|CRED)[A-Z0-9_]*=)(\"[^\"]+\"|'[^']+'|\S+)")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+ORDINARY_VALUES = {"development", "production", "localhost", "staging", "changeme", "example", "public", "private"}
+
+
+def looks_secret(value: str) -> bool:
+    """A plain word ("required", "budget") is not a secret; a word with digits, symbols or odd capitals is."""
+    if value[0] in "\"'":
+        return True
+    core = value.strip(".,;:!?)(")
+    if len(core) < 6:
+        return False
+    return bool(re.search(r"\d", core) or re.search(r"[!@#$%^&*+=~]", core) or re.search(r"[a-z][A-Z]", core))
+
+
+def env_values(root: Path | None) -> list[str]:
+    """Values in the project's own .env files: never kept, whatever they look like."""
+    values = set()
+    if not root:
+        return []
+    try:
+        files = [p for p in root.glob(".env*") if p.is_file() and not re.search(r"\.(example|sample|template)$", p.name)]
+    except OSError:
+        return []
+    for path in files:
+        try:
+            if path.stat().st_size > 200_000:
+                continue
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            value = line.split("=", 1)[1].strip().strip("'\"")
+            if len(value) >= 6 and not value.isdigit() and value.lower() not in ORDINARY_VALUES | {"true", "false"}:
+                values.add(value)
+    return sorted(values, key=len, reverse=True)
+
+
+def scrub(text: str, root: Path | None = None) -> tuple[str, bool]:
+    """Return the text with secrets and email addresses cut out, and whether anything was cut."""
+    before = text
+    for value in env_values(root):
+        text = text.replace(value, "[secret removed]")
+    for shape in SECRET_SHAPES:
+        text = shape.sub("[secret removed]", text)
+    text = URL_PASSWORD.sub(r"\1[secret removed]\2", text)
+    text = COMMAND_PASSWORD.sub(r"\1[secret removed]", text)
+
+    def named(match: re.Match) -> str:
+        name, joiner, value = match.group(1), match.group(2), match.group(3)
+        env_style = "=" in joiner and name.upper() == name and "_" in name
+        if "[secret removed]" in value or not (env_style or looks_secret(value)):
+            return match.group(0)
+        return f"{name}{joiner}[secret removed]"
+
+    text = ENV_SECRET.sub(lambda m: m.group(0) if "[secret removed]" in m.group(2) else m.group(1) + "[secret removed]", text)
+    text = NAMED_SECRET.sub(named, text)
+    text = EMAIL.sub("[email removed]", text)
+    return text, text != before
+
+
+# ---------------------------------------------------------------- small helpers
+
+def one_line(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def fold(text: str) -> str:
+    return text.lower() if FOLD_CASE else text
+
+
+def words_of(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", text.lower())
+
+
+def slug(text: str) -> str:
+    words = [w for w in words_of(text) if w not in NAME_SKIP]
+    return "-".join(words[:7])[:60].strip("-") or "note"
+
+
+def key_words(text: str) -> set[str]:
+    return {w for w in words_of(text) if len(w) >= 3 and w not in STOP_WORDS}
+
+
+def parse_date(text: str) -> dt.date | None:
+    text = one_line(text)
+    for fmt in (DATE_FORMAT, "%d %B %Y", "%Y-%m-%d"):
+        try:
+            return dt.datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def show_date(day: dt.date) -> str:
+    return f"{day.day} {day.strftime('%b %Y')}"
+
+
+# ---------------------------------------------------------------- where the notes live
+
+class NoProject(Exception):
+    pass
+
+
+def find_root(start: Path) -> Path:
+    """The project a folder belongs to: the nearest folder upwards that has notes or is a git repo."""
+    start = start.resolve()
+    for folder in (start, *start.parents):
+        if (folder / ".claude" / "kept").is_dir() or (folder / ".git").exists():
+            return folder
+    return start
 
 
 def project_root(explicit: str | None = None) -> Path:
-    return Path(explicit or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
+    if explicit:
+        folder = Path(explicit).expanduser()
+        if not folder.is_dir():
+            raise NoProject(f"There is no folder '{explicit}'. Nothing was written.")
+        return folder.resolve()
+    env = os.environ.get("CLAUDE_PROJECT_DIR")
+    if env and Path(env).is_dir():
+        return Path(env).resolve()
+    return find_root(Path.cwd())
 
 
 def store(root: Path) -> Path:
     return root / ".claude" / "kept"
-
-
-NAME_STYLES = ("first", "full", "none")
 
 
 def name_style(root: Path) -> str:
@@ -91,50 +237,21 @@ def styled_name(who: str, style: str) -> str:
     return who if style == "full" else who.split()[0]
 
 
-def scrub(text: str) -> tuple[str, bool]:
-    """Return the text with secrets and emails cut out, and whether anything was cut."""
-    cut = False
-    for pattern in SECRET_PATTERNS:
-        if pattern.groups >= 2:
-            text, n = pattern.subn(lambda m: f"{m.group(1)}{m.group(2)}[secret removed]", text)
-        else:
-            text, n = pattern.subn("[secret removed]", text)
-        cut = cut or n > 0
-    text, n = EMAIL.subn("[email removed]", text)
-    return text, cut or n > 0
+def git_name(root: Path) -> str:
+    try:
+        out = subprocess.run(["git", "-C", str(root), "config", "user.name"], capture_output=True, text=True, timeout=5)
+        return one_line(out.stdout) if out.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
-def one_line(text: str) -> str:
-    return " ".join((text or "").split())
-
-
-def slug(text: str) -> str:
-    words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP_WORDS]
-    return "-".join(words[:6])[:60] or "note"
-
-
-def key_words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9]{3,}", text.lower()) if w not in STOP_WORDS}
-
-
-def parse_date(text: str) -> dt.date | None:
-    text = one_line(text)
-    for fmt in (DATE_FORMAT, "%d %B %Y", "%Y-%m-%d"):
-        try:
-            return dt.datetime.strptime(text, fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
-def show_date(day: dt.date) -> str:
-    return f"{day.day} {day.strftime('%b %Y')}"
-
+# ---------------------------------------------------------------- reading and writing notes
 
 def read_note(path: Path) -> dict | None:
+    """One note, or None when the file is not a readable note (a damaged file never stops the rest)."""
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return None
     if not raw.startswith("---\n"):
         return None
@@ -146,25 +263,71 @@ def read_note(path: Path) -> dict | None:
             note[name.strip()] = value.strip()
     text, _, why = body.strip().partition("\n\nWhy: ")
     note["text"], note["why"], note["path"] = one_line(text), one_line(why), path
-    return note if note["id"] else None
+    if not note["id"] or not note["text"]:
+        return None
+    if note["kind"] not in KINDS:
+        note["kind"] = "rule"
+    return note
 
 
-def write_note(root: Path, note: dict) -> Path:
+def render(note: dict) -> str:
+    head = "\n".join(f"{field}: {one_line(str(note.get(field, '')))}" for field in FIELDS if note.get(field))
+    body = one_line(note["text"]) + (f"\n\nWhy: {one_line(note['why'])}" if note.get("why") else "")
+    return f"---\n{head}\n---\n{body}\n"
+
+
+def save_note(root: Path, note: dict) -> Path:
+    """Write a change to an existing note in one step, so a half-written file is never left behind."""
     folder = store(root)
     folder.mkdir(parents=True, exist_ok=True)
-    head = "\n".join(f"{field}: {note.get(field, '')}".rstrip() for field in FIELDS if note.get(field))
-    body = note["text"] + (f"\n\nWhy: {note['why']}" if note.get("why") else "")
     path = folder / f"{note['id']}.md"
-    path.write_text(f"---\n{head}\n---\n{body}\n", encoding="utf-8")
+    handle, temp = tempfile.mkstemp(dir=str(folder), prefix=".saving-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write(render(note))
+        os.replace(temp, path)
+    except OSError:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
     return path
 
 
-def all_notes(root: Path) -> list[dict]:
+def create_note(root: Path, note: dict) -> Path:
+    """Write a new note under a name nobody else has, also when two are saved at the same moment."""
     folder = store(root)
-    if not folder.is_dir():
+    folder.mkdir(parents=True, exist_ok=True)
+    base = slug(note["text"])
+    for number in range(1, 1000):
+        note["id"] = base if number == 1 else f"{base}-{number}"
+        path = folder / f"{note['id']}.md"
+        try:
+            with open(path, "x", encoding="utf-8") as out:
+                out.write(render(note))
+            return path
+        except FileExistsError:
+            continue
+    raise OSError("could not find a free name for the note")
+
+
+def note_files(root: Path) -> list[Path]:
+    folder = store(root)
+    try:
+        return sorted(p for p in folder.glob("*.md") if p.is_file()) if folder.is_dir() else []
+    except OSError:
         return []
-    notes = [read_note(p) for p in sorted(folder.glob("*.md"))]
+
+
+def all_notes(root: Path) -> list[dict]:
+    notes = [read_note(p) for p in note_files(root)]
     return [n for n in notes if n]
+
+
+def unreadable(root: Path) -> list[str]:
+    """Files in the notes folder that could not be read as a note."""
+    return [p.name for p in note_files(root) if read_note(p) is None]
 
 
 def active_notes(root: Path) -> list[dict]:
@@ -175,6 +338,18 @@ def is_due(note: dict, today: dt.date | None = None) -> bool:
     day = parse_date(note.get("ends_on", ""))
     return bool(day and day < (today or dt.date.today()))
 
+
+def allow_is_open(note: dict, now: dt.datetime | None = None) -> bool:
+    """A one-time permission counts only for a short while after the person gave it."""
+    try:
+        given = dt.datetime.fromisoformat(note.get("allow_once", ""))
+    except ValueError:
+        return False
+    age = (now or dt.datetime.now()) - given
+    return dt.timedelta(0) <= age <= dt.timedelta(minutes=ALLOW_ONCE_MINUTES)
+
+
+# ---------------------------------------------------------------- places and moments
 
 def places(note: dict) -> list[str]:
     value = note.get("applies_to", "").strip()
@@ -192,77 +367,127 @@ def is_scoped(note: dict) -> bool:
     return bool(places(note) or phrases(note))
 
 
-def literal(place: str) -> str:
-    """The part of a place before any wildcard: 'src/pages/pricing/**' -> 'src/pages/pricing'."""
-    return re.split(r"[*?\[]", place, maxsplit=1)[0].rstrip("/")
+def anchor(place: str) -> str:
+    """The fixed folder or file a place starts from: 'src/pages/pricing/**' -> 'src/pages/pricing'.
+
+    Square brackets are kept as written (folders like app/[id] exist); only * and ? are wildcards here.
+    """
+    plain = re.sub(r"/\*+$", "", place.strip()).rstrip("/")
+    if not re.search(r"[*?]", plain):
+        return plain
+    head = re.split(r"[*?]", plain, maxsplit=1)[0]
+    return head.rsplit("/", 1)[0] if "/" in head else ""
 
 
-def relative(root: Path, path: str) -> str | None:
+def relative(root: Path, path: str, base: str = "") -> str | None:
+    """A path as written, turned into a path relative to the project (None when it is outside)."""
     if not path:
         return None
-    full = Path(path) if os.path.isabs(path) else root / path
+    path = os.path.expanduser(path)
+    full = Path(path) if os.path.isabs(path) else root / base / path
     try:
-        return os.path.relpath(os.path.realpath(full), os.path.realpath(root)).replace(os.sep, "/")
+        rel = os.path.relpath(os.path.realpath(full), os.path.realpath(root)).replace(os.sep, "/")
     except ValueError:
         return None
+    return None if rel.startswith("..") else rel
 
 
 def covers(note: dict, rel: str | None) -> bool:
     """Does this note's place cover this file (path relative to the project)?"""
     if not rel or rel.startswith(".."):
         return False
+    rel = fold(rel)
     for place in places(note):
-        plain = place.rstrip("/")
-        if rel == plain or rel.startswith(plain + "/") or fnmatch.fnmatch(rel, place):
+        place = fold(place)
+        plain = re.sub(r"/\*+$", "", place).rstrip("/")
+        if plain and (rel == plain or rel.startswith(plain + "/")):
             return True
-        if fnmatch.fnmatch(rel, plain + "/*"):
+        if fnmatch.fnmatchcase(rel, place) or fnmatch.fnmatchcase(rel, plain + "/*"):
             return True
-        if "/" not in place and fnmatch.fnmatch(rel.rsplit("/", 1)[-1], place):
+        if "/" not in place and fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], place):
             return True
     return False
+
+
+def holds(note: dict, rel: str | None) -> bool:
+    """Is the note's place inside this folder? (Removing a folder removes what is in it.)"""
+    if rel is None:
+        return False
+    rel = fold(rel)
+    for place in places(note):
+        start = fold(anchor(place))
+        if start and (rel == "." or start.startswith(rel + "/")):
+            return True
+    return False
+
+
+def as_piece(text: str) -> str:
+    """A pattern that finds this text only as a whole word or whole path piece."""
+    return r"(?<![\w.-])" + re.escape(text) + r"(?![\w-])"
 
 
 def mentioned_in(note: dict, text: str) -> bool:
     """Does free text (a message, a shell command) talk about this note's place or moment?"""
     low = text.lower()
-    if any(p in low for p in phrases(note)):
+    if any(re.search(as_piece(p), low) for p in phrases(note)):
         return True
     for place in places(note):
-        lit = literal(place).lower()
-        if len(lit) >= 3 and lit in low:
+        start = anchor(place).lower()
+        if len(start) >= 3 and re.search(as_piece(start), low):
             return True
-        words = [w for w in re.split(r"[/._-]+", lit) if len(w) >= 4 and w not in COMMON_FOLDERS]
+        words = [w for w in re.split(r"[/._\[\]-]+", start) if len(w) >= 4 and w not in COMMON_FOLDERS]
         if any(re.search(rf"\b{re.escape(w)}\b", low) for w in words):
             return True
     return False
 
 
-def place_exists(root: Path, place: str) -> bool:
-    if "/" not in place and any(c in place for c in "*?["):
-        return True  # a pattern like *.sql: no single spot to look in
-    if (root / literal(place)).exists() and literal(place):
+def places_touch(first: dict, second: dict) -> bool:
+    """Could two notes apply to the same file? Everywhere touches everything."""
+    a, b = places(first), places(second)
+    if not a or not b:
         return True
-    return bool(globbing.glob(str(root / place), recursive=True))
+    for one in a:
+        for other in b:
+            x, y = fold(anchor(one)), fold(anchor(other))
+            if not x or not y or x == y or x.startswith(y + "/") or y.startswith(x + "/"):
+                return True
+    return False
 
 
-PATH_LIKE = re.compile(r"(?<![\w@:/.-])(?:\.{1,2}/)?[\w.-]+(?:/[\w.-]+)+/?(?![\w/])")
+def place_exists(root: Path, place: str) -> bool:
+    start = anchor(place)
+    if not start:
+        return True  # a pattern like *.sql: no single spot to look in
+    if (root / start).exists():
+        return True
+    return bool(globbing.glob(str(root / globbing.escape(start))) or globbing.glob(str(root / place), recursive=True))
+
+
+# ---------------------------------------------------------------- things that are gone
+
+BACKTICKED = re.compile(r"`([^`\n]+)`")
+PATH_LIKE = re.compile(r"(?<![\w@:/.-])(?:\.{1,2}/)?[\w.\[\]-]+(?:/[\w.\[\]-]+)+/?(?![\w/])")
 RUN_SCRIPT = re.compile(r"\b(?:npm|pnpm|yarn|bun) run ([\w:.-]+)")
-MAKE_TARGET = re.compile(r"\bmake ([a-z][\w.-]*)")
+MAKE_TARGET = re.compile(r"^\s*make ([a-z][\w.-]*)")
+FILE_ENDING = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}$")
 
 
 def missing_things(root: Path, text: str) -> list[str]:
-    """Files, folders and scripts a line of instructions names that are not there (any more)."""
+    """Files, folders and scripts a line of instructions names that are not there (any more).
+
+    Careful on purpose: a word with a slash counts as a path only when its first folder exists in
+    the project, or when it is written in backticks and ends like a file name.
+    """
     missing = []
+    quoted = BACKTICKED.findall(text)
     for token in PATH_LIKE.findall(text):
         clean = token.strip("/").rstrip(".")
-        if "." in clean.split("/")[0] and not clean.startswith("."):
-            continue  # looks like a web address: example.com/page
         if clean.startswith(("http", "node_modules", "~")):
             continue
         first, last = clean.split("/")[0], clean.split("/")[-1]
-        looks_like_file = bool(re.search(r"\.[A-Za-z0-9]{1,5}$", last))
-        if not (root / first).exists() and not looks_like_file:
-            continue  # "and/or", "client/server": words with a slash, not a path of this project
+        in_backticks = any(clean in q for q in quoted)
+        if not (root / first).exists() and not (in_backticks and FILE_ENDING.search(last)):
+            continue
         if not (root / clean).exists():
             missing.append(clean)
     scripts = None
@@ -275,8 +500,11 @@ def missing_things(root: Path, text: str) -> list[str]:
     try:
         makefile = (root / "Makefile").read_text(encoding="utf-8")
         targets = set(re.findall(r"^([\w.-]+)\s*:", makefile, flags=re.M))
-        missing += [f"the make target '{name}'" for name in MAKE_TARGET.findall(text) if name not in targets]
-    except OSError:
+        for command in quoted:  # only `make x` written as a command, never the word "make" in a sentence
+            found = MAKE_TARGET.match(command)
+            if found and found.group(1) not in targets:
+                missing.append(f"the make target '{found.group(1)}'")
+    except (OSError, ValueError):
         pass
     return list(dict.fromkeys(missing))
 
@@ -286,10 +514,38 @@ def stale_reasons(root: Path, note: dict) -> list[str]:
     return gone + missing_things(root, note["text"])
 
 
-def describe(note: dict) -> str:
+def instruction_files(root: Path) -> list[Path]:
+    files = [root / "CLAUDE.md", root / ".claude" / "CLAUDE.md", root / "CLAUDE.local.md"]
+    rules = root / ".claude" / "rules"
+    try:
+        if rules.is_dir():
+            files += sorted(rules.glob("*.md"))
+        return [f for f in files if f.is_file()]
+    except OSError:
+        return []
+
+
+def instruction_lines(root: Path) -> list[tuple[str, int, str]]:
+    """Every non-empty line of the project's instruction files: (file, line number, text)."""
+    found = []
+    for path in instruction_files(root):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        name = path.relative_to(root).as_posix()
+        found += [(name, number, line) for number, line in enumerate(lines, 1) if line.strip()]
+    return found
+
+
+# ---------------------------------------------------------------- saying what a note is
+
+def describe(note: dict, short: bool = False) -> str:
     """One plain line about a note: what, where, who, when, why, until when."""
-    label = {"rule": "Rule", "decision": "Decision", "rejected": "Rejected", "lesson": "Learned"}[note["kind"]]
+    label = LABELS.get(note.get("kind", ""), "Note")
     where = "everywhere" if not places(note) else "only in " + ", ".join(places(note))
+    if short:
+        return f"[{note['id']}] {label}: {note['text']}" + ("" if not places(note) else f" – {where}")
     parts = [f"{label}: {note['text']}", f"where: {where}"]
     if phrases(note):
         parts.append("comes up with: " + ", ".join(phrases(note)))
@@ -304,34 +560,79 @@ def describe(note: dict) -> str:
     if note["ends_when"]:
         parts.append(f"until: {note['ends_when']}")
     if note.get("watch_command") or note.get("no_edit"):
-        times = int(note.get("stopped") or 0)
-        parts.append("enforced: the action is stopped, not just reminded" + (f" (stopped {times}x so far)" if times else ""))
+        parts.append("enforced: the action is stopped, not just reminded")
     if note["status"] == "ended":
         parts.append(f"ended {note['ended_on']}: {note['ended_because']}".rstrip(": "))
     return f"[{note['id']}] " + " – ".join(parts)
 
 
-def look_alikes(new: dict, notes: list[dict]) -> list[dict]:
-    """Earlier notes that talk about the same thing in an overlapping place."""
+def related(root: Path, new: dict, notes: list[dict]) -> list[str]:
+    """Earlier notes and instruction lines about the same subject, for Claude to compare.
+
+    Code does not judge whether two sentences contradict each other; it makes sure the candidates are seen.
+    """
     words = key_words(new["text"])
-    found = []
+    ranked = []
     for old in notes:
-        old_places, new_places = set(places(old)), set(places(new))
-        if old_places and new_places and not (old_places & new_places):
+        if old["id"] == new.get("id") or not places_touch(new, old):
             continue
-        shared = words & key_words(old["text"])
-        smaller = min(len(words), len(key_words(old["text"]))) or 1
-        if len(shared) >= 2 and len(shared) / smaller >= 0.5:
-            found.append(old)
-    return found
+        shared = len(words & key_words(old["text"]))
+        same_place = bool(places(new)) and places(new) == places(old)
+        if shared or same_place or not words:
+            ranked.append((shared + (1 if same_place else 0), describe(old)))
+    ranked.sort(key=lambda pair: -pair[0])
+    lines = [text for _, text in ranked[:6]]
+    hits = []
+    for name, number, line in instruction_lines(root):
+        shared = len(words & key_words(line))
+        if shared >= 2 or (shared == 1 and len(words) <= 3):
+            hits.append((shared, f"{name} line {number}: {one_line(line)[:160]}"))
+    hits.sort(key=lambda pair: -pair[0])
+    return lines + [text for _, text in hits[:4]]
+
+
+# ---------------------------------------------------------------- patterns for blocks
+
+RISKY_PATTERN = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*|]|\{\d+,)(?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,)")
+
+
+def pattern_problem(pattern: str) -> str:
+    """Why a block pattern is refused, or '' when it is fine."""
+    if len(pattern) > 200:
+        return "it is longer than 200 characters"
+    try:
+        re.compile(pattern)
+    except re.error as error:
+        return f"it is not a valid pattern ({error})"
+    if RISKY_PATTERN.search(pattern):
+        return "it repeats a group that itself repeats or has alternatives, which can make every command hang"
+    return ""
+
+
+# ---------------------------------------------------------------- commands
+
+def find_active(root: Path, note_id: str) -> dict | None:
+    for note in active_notes(root):
+        if note["id"] == note_id:
+            return note
+    print(f"No active note with the id '{note_id}'. `list` shows the ids.")
+    return None
 
 
 def cmd_add(args) -> int:
     root = project_root(args.project)
-    text, cut_text = scrub(one_line(args.text))
-    why, cut_why = scrub(one_line(args.why))
-    ends_when, cut_when = scrub(one_line(args.ends_when))
-    who, _ = scrub(styled_name(args.who, name_style(root)))
+
+    def clean(value: str) -> tuple[str, bool]:
+        return scrub(one_line(value), root)
+
+    (text, cut1), (why, cut2), (ends_when, cut3) = clean(args.text), clean(args.why), clean(args.ends_when)
+    cleaned_where = [clean(w) for w in (args.where or [])]
+    cleaned_when = [clean(w) for w in (args.when or [])]
+    watch, cut4 = scrub(args.watch_command.strip(), root)
+    was_cut = any([cut1, cut2, cut3, cut4] + [c for _, c in cleaned_where + cleaned_when])
+    where = [w.replace(",", " ") for w, _ in cleaned_where if w and w != "everywhere"]
+    when = [w.lower().replace(",", " ") for w, _ in cleaned_when if w]
+
     if not text:
         print("Nothing kept: the text is empty.")
         return 2
@@ -344,28 +645,32 @@ def cmd_add(args) -> int:
         if not day:
             print(f"Nothing kept: could not read the date '{args.ends_on}'. Write it like 9 Dec 2026.")
             return 2
+        if day < dt.date.today():
+            print(f"Nothing kept: {show_date(day)} has already passed, so this would never apply. Ask the person which date they meant.")
+            return 2
         ends_on = show_date(day)
-
-    where = [w.strip() for w in (args.where or []) if w.strip() and w.strip() != "everywhere"]
-    when = [one_line(w).lower() for w in (args.when or []) if one_line(w)]
     if args.no_edit and not where:
         print("Nothing kept: --no-edit needs --where, the place that must not be changed.")
         return 2
-    if args.watch_command and not valid_pattern(args.watch_command):
-        return 2
+    if watch:
+        problem = pattern_problem(watch)
+        if problem:
+            print(f"Nothing kept: the --watch-command pattern was refused because {problem}. Write a simpler one.")
+            return 2
+
+    who = args.who or ("" if args.kind == "lesson" else git_name(root))
+    who = scrub(styled_name(who, name_style(root)), root)[0]
     note = {
-        "applies_when": ", ".join(when), "watch_command": args.watch_command or "",
-        "no_edit": "yes" if args.no_edit else "",
         "id": "", "kind": args.kind, "status": "active", "said_by": who,
         "said_on": show_date(dt.date.today()), "applies_to": ", ".join(where) or "everywhere",
-        "ends_on": ends_on, "ends_when": ends_when, "replaces": "", "text": text, "why": why,
+        "applies_when": ", ".join(when), "ends_on": ends_on, "ends_when": ends_when, "replaces": "",
+        "watch_command": watch, "no_edit": "yes" if args.no_edit else "", "text": text, "why": why,
     }
 
     existing = active_notes(root)
-    by_id = {n["id"]: n for n in existing}
     replaced = None
     if args.replaces:
-        replaced = by_id.get(args.replaces)
+        replaced = next((n for n in existing if n["id"] == args.replaces), None)
         if not replaced:
             print(f"Nothing kept: there is no active note with the id '{args.replaces}'.")
             return 2
@@ -374,97 +679,84 @@ def cmd_add(args) -> int:
             if old["text"].lower() == text.lower() and old["applies_to"] == note["applies_to"]:
                 print(f"Already kept, nothing added: {describe(old)}")
                 return 0
-        clashes = look_alikes(note, existing)
-        if clashes and not args.keep_both:
-            print("NOT KEPT YET – this looks like it touches something agreed earlier:")
-            for old in clashes:
-                print("  " + describe(old))
-            print(
-                "Tell the person in one line what was agreed earlier and ask whether the new one replaces it.\n"
-                "Then run the same command again with --replaces ID (the old note ends), "
-                "or with --keep-both if both are true."
-            )
-            return 3
-
-    base = slug(text)
-    note["id"] = base
-    taken = {n["id"] for n in all_notes(root)}
-    number = 2
-    while note["id"] in taken:
-        note["id"] = f"{base}-{number}"
-        number += 1
 
     if replaced:
         note["replaces"] = replaced["id"]
+    create_note(root, note)
+    if replaced:
         replaced.update(status="ended", ended_on=note["said_on"], ended_because=f"replaced by {note['id']}")
-        write_note(root, replaced)
-    write_note(root, note)
+        save_note(root, replaced)
 
     print("Kept: " + describe(note))
     if replaced:
         print(f"Ended the note it replaces: [{replaced['id']}] {replaced['text']}")
-    if cut_text or cut_why or cut_when:
+    if was_cut:
         print("A secret or an email address was cut out before saving; the note holds [secret removed] instead.")
-    print("Now tell the person in ONE short line what you kept, where it applies and why.")
+    earlier = related(root, note, [n for n in existing if n is not replaced])
+    if earlier:
+        print("\nWritten earlier about the same subject – compare them with what you just kept:")
+        for line in earlier:
+            print("  " + line)
+        print(
+            "If one of them says the OPPOSITE: tell the person in one line what was agreed before. When they have "
+            "clearly changed their mind, end the old note (`end <id> --reason \"replaced by " + note["id"] + "\"`) "
+            "or replace that line in the instruction file; when it is not clear which one holds, ask them. "
+            "If none says the opposite, do not mention them."
+        )
+    print("\nNow tell the person in ONE short line what you kept, where it applies and why.")
     return 0
-
-
-def valid_pattern(pattern: str) -> bool:
-    try:
-        re.compile(pattern)
-        return True
-    except re.error as error:
-        print(f"Nothing changed: '{pattern}' is not a valid pattern ({error}).")
-        return False
 
 
 def cmd_block(args) -> int:
     root = project_root(args.project)
-    for note in active_notes(root):
-        if note["id"] == args.id:
-            if not args.command and not args.no_edit:
-                print("Say what to stop: --command REGEX (a shell command) and/or --no-edit (changes in the note's place).")
-                return 2
-            if args.command:
-                if not valid_pattern(args.command):
-                    return 2
-                note["watch_command"] = args.command
-            if args.no_edit:
-                if not places(note):
-                    print("This note applies everywhere, so --no-edit would stop every change. Use --command instead.")
-                    return 2
-                note["no_edit"] = "yes"
-            write_note(root, note)
-            print("From now on the action is stopped, not just reminded: " + describe(note))
-            print("Tell the person in ONE short line that this is now blocked, and how it is lifted (ending the note).")
-            return 0
-    print(f"No active note with the id '{args.id}'.")
-    return 2
+    note = find_active(root, args.id)
+    if not note:
+        return 2
+    if not args.command and not args.no_edit:
+        print("Say what to stop: --command REGEX (a shell command) and/or --no-edit (changes in the note's place).")
+        return 2
+    if args.command:
+        pattern = scrub(args.command.strip(), root)[0]
+        problem = pattern_problem(pattern)
+        if problem:
+            print(f"Nothing changed: the pattern was refused because {problem}. Write a simpler one.")
+            return 2
+        note["watch_command"] = pattern
+    if args.no_edit:
+        if not places(note):
+            print("This note applies everywhere, so --no-edit would stop every change. Use --command instead.")
+            return 2
+        note["no_edit"] = "yes"
+    save_note(root, note)
+    print("From now on the action is stopped, not just reminded: " + describe(note))
+    print("Tell the person in ONE short line that this is now blocked, and that ending the note lifts it.")
+    return 0
 
 
 def cmd_allow_once(args) -> int:
     root = project_root(args.project)
-    for note in active_notes(root):
-        if note["id"] == args.id:
-            note["allow_once"] = "yes"
-            write_note(root, note)
-            print(f"The next action this note would stop goes through, once: [{note['id']}] {note['text']}")
-            return 0
-    print(f"No active note with the id '{args.id}'.")
-    return 2
+    note = find_active(root, args.id)
+    if not note:
+        return 2
+    note["allow_once"] = dt.datetime.now().isoformat(timespec="seconds")
+    save_note(root, note)
+    print(
+        f"The next action this note would stop goes through, once, within {ALLOW_ONCE_MINUTES} minutes: "
+        f"[{note['id']}] {note['text']}"
+    )
+    return 0
 
 
 def cmd_end(args) -> int:
     root = project_root(args.project)
-    for note in active_notes(root):
-        if note["id"] == args.id:
-            reason, _ = scrub(one_line(args.reason))
-            note.update(status="ended", ended_on=show_date(dt.date.today()), ended_because=reason)
-            write_note(root, note)
-            print(f"Ended: [{note['id']}] {note['text']} – {reason}")
-            return 0
-    print(f"No active note with the id '{args.id}'.")
-    return 2
+    note = find_active(root, args.id)
+    if not note:
+        return 2
+    reason = scrub(one_line(args.reason), root)[0]
+    note.update(status="ended", ended_on=show_date(dt.date.today()), ended_because=reason, allow_once="")
+    save_note(root, note)
+    print(f"Ended: [{note['id']}] {note['text']} – {reason}")
+    return 0
 
 
 def cmd_names(args) -> int:
@@ -481,7 +773,8 @@ def cmd_names(args) -> int:
 def cmd_list(args) -> int:
     root = project_root(args.project)
     notes = all_notes(root) if args.all else active_notes(root)
-    if not notes:
+    damaged = unreadable(root)
+    if not notes and not damaged:
         print("Nothing is kept for this project yet.")
         return 0
     titles = [("rule", "Rules"), ("decision", "Decisions"), ("rejected", "Rejected – not to be proposed again"),
@@ -499,6 +792,8 @@ def cmd_list(args) -> int:
         print("No longer applies:")
         for note in ended:
             print("  " + describe(note))
+    if damaged:
+        print("Could not be read as notes (damaged or hand-edited?): " + ", ".join(damaged))
     return 0
 
 
@@ -511,7 +806,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--kind", choices=KINDS, default="rule")
     add.add_argument("--text", required=True, help="the rule, decision, rejected idea or lesson, in one sentence")
     add.add_argument("--why", default="", help="the reason behind it")
-    add.add_argument("--who", default="", help="who said it")
+    add.add_argument("--who", default="", help="who said it (default: the name git has for this project's user)")
     add.add_argument("--where", action="append", help="a folder or file pattern it applies to; leave out for everywhere")
     add.add_argument("--when", action="append", help="a moment it is for: words that bring it up, like 'git commit' or 'migration'")
     add.add_argument("--watch-command", default="", help="a pattern for a shell command this rule forbids; a match is stopped")
@@ -519,7 +814,7 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--ends-on", default="", help="a date it ends on, like 9 Dec 2026")
     add.add_argument("--ends-when", default="", help="what has to happen for it to end")
     add.add_argument("--replaces", default="", help="id of the earlier note this one replaces")
-    add.add_argument("--keep-both", action="store_true", help="keep it next to a look-alike earlier note")
+    add.add_argument("--keep-both", action="store_true", help=argparse.SUPPRESS)  # accepted, no longer needed
     add.set_defaults(run=cmd_add)
 
     end = sub.add_parser("end", help="mark a note as no longer applying")
@@ -546,7 +841,14 @@ def main(argv: list[str] | None = None) -> int:
     names.set_defaults(run=cmd_names)
 
     args = parser.parse_args(argv)
-    return args.run(args)
+    try:
+        return args.run(args)
+    except NoProject as problem:
+        print(problem)
+        return 2
+    except OSError as problem:
+        print(f"Nothing was changed: the notes folder could not be written ({problem}). Tell the person.")
+        return 2
 
 
 if __name__ == "__main__":

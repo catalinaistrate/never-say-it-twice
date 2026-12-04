@@ -4,6 +4,8 @@ Newest first. Each line: what was decided, when, and why.
 
 ## 4 Dec 2026
 
+- **Fix everything both reviewers found** (their merged list, 1–17), in this order: failing silently first, then secrets, the walk-around of blocks and the size limit, with automatic tests alongside; then contradictions, wrong folder, permissions that never close, slow patterns, shell blocking, false alarms, lost notes, who said it, the nudge; small things last. Afterwards: run the test rig again and send both reviewers again on the mid model.
+
 - **Lower models where possible.** The engineer reviewers run on the mid model by default; the test rig's sessions run on the mid model; simple re-checks use the smallest one. The top model is for design and for judging findings. Say which model before starting helpers. (The first reviewer run on 4 Dec 2026 used the top model – started before this was said.)
 - **Two engineer reviewers, kept in this repo** (`.claude/agents/`): the breaker (looks for what breaks, by running it) and the craftsman (questions the technical choices). They read and propose; the owner picks what is fixed.
 - **Test rig before more features** (`rig/run.py`): staged situations, three tries each, checked by plain code. Only throwaway projects the rig makes and deletes – never a real project, never member or client data.
