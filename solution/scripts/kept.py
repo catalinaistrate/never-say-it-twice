@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
 """kept: the note store of the plugin.
 
-One small file per thing worth keeping, in <project>/.claude/kept/.
+One small file per thing worth keeping. A note that applies now is one of Claude Code's own rule files,
+so it is read by Claude Code itself, also when this plugin is switched off:
+
+  <project>/.claude/rules/kept/<id>.md     applies everywhere, or in one place (the `paths:` at its top)
+  <project>/.claude/kept/moments/<id>.md   for one moment ("before committing"): brought up by the plugin
+  <project>/.claude/kept/ended/<id>.md     no longer applies: out of Claude's way, still on record
+
+Each file is plain words for people and Claude, and ends with one hidden line the plugin reads.
 Plain Python (3.9 or newer), standard library only, no network, no model calls.
 
-  kept.py add    --kind rule --text "..." --why "..." [--who NAME] [--where PLACE ...] [--when WORDS ...]
+  kept.py add    --kind rule --text "..." --why "..." [--said "their exact words"] [--who NAME]
+                 [--where PLACE ...] [--when WORDS ...] [--source "where it came from"]
                  [--ends-on "9 Dec 2026"] [--ends-when "the redesign is merged"]
                  [--no-edit] [--watch-command REGEX] [--replaces ID]
   kept.py list   [--all]
@@ -36,8 +44,14 @@ DATE_FORMAT = "%d %b %Y"
 FIELDS = (
     "id", "kind", "status", "said_by", "said_on", "applies_to", "applies_when",
     "ends_on", "ends_when", "replaces", "ended_on", "ended_because",
-    "watch_command", "no_edit", "allow_once",
+    "watch_command", "no_edit", "allow_once", "said", "source",
 )
+HEADINGS = {"rule": "Rule", "decision": "Decision", "rejected": "Rejected – do not propose this again",
+            "lesson": "Learned from what went wrong"}
+SOURCES = {"lesson": "worked out in a Claude Code session, after something failed"}
+DEFAULT_SOURCE = "said in a Claude Code session"
+# The hidden line at the end of every note file: the note as the plugin reads it.
+RECORD = re.compile(r"<!-- kept (\{.*\}) -->\s*$", re.S)
 NAME_STYLES = ("first", "full", "none")
 ALLOW_ONCE_MINUTES = 30
 # File systems that treat Pricing and pricing as the same folder.
@@ -202,7 +216,8 @@ def find_root(start: Path) -> Path:
     """The project a folder belongs to: the nearest folder upwards that has notes or is a git repo."""
     start = start.resolve()
     for folder in (start, *start.parents):
-        if (folder / ".claude" / "kept").is_dir() or (folder / ".git").exists():
+        claude = folder / ".claude"
+        if (claude / "kept").is_dir() or (claude / "rules" / "kept").is_dir() or (folder / ".git").exists():
             return folder
     return start
 
@@ -220,7 +235,28 @@ def project_root(explicit: str | None = None) -> Path:
 
 
 def store(root: Path) -> Path:
+    """The plugin's own folder: settings, notes for a moment, notes that ended."""
     return root / ".claude" / "kept"
+
+
+def rules_folder(root: Path) -> Path:
+    """Where Claude Code itself reads rule files from."""
+    return root / ".claude" / "rules" / "kept"
+
+
+def home(root: Path, note: dict) -> Path:
+    """The folder a note belongs in, by what it is now."""
+    if note.get("status") != "active":
+        return store(root) / "ended"
+    # A rule for a moment stays quiet until the moment comes – unless it stops a command:
+    # a rule that can stop you must be known from the start.
+    if phrases(note) and not places(note) and not note.get("watch_command"):
+        return store(root) / "moments"
+    return rules_folder(root)
+
+
+def folders(root: Path) -> list[Path]:
+    return [rules_folder(root), store(root) / "moments", store(root) / "ended", store(root)]
 
 
 def name_style(root: Path) -> str:
@@ -258,32 +294,105 @@ def read_note(path: Path) -> dict | None:
         raw = path.read_text(encoding="utf-8")
     except (OSError, ValueError):
         return None
-    if not raw.startswith("---\n"):
+    note = {field: "" for field in FIELDS + ("text", "why")}
+    record = RECORD.search(raw)
+    if record:
+        try:
+            data = json.loads(record.group(1))
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        for field in note:
+            note[field] = one_line(str(data.get(field) or ""))
+    elif raw.startswith("---\n"):  # a note written before 6 Dec 2026: fields at the top, text below
+        head, _, body = raw[4:].partition("\n---\n")
+        for line in head.splitlines():
+            name, sep, value = line.partition(":")
+            if sep and name.strip() in note:
+                note[name.strip()] = value.strip()
+        text, _, why = body.strip().partition("\n\nWhy: ")
+        note["text"], note["why"] = one_line(text), one_line(why)
+    else:
         return None
-    head, _, body = raw[4:].partition("\n---\n")
-    note = {field: "" for field in FIELDS}
-    for line in head.splitlines():
-        name, sep, value = line.partition(":")
-        if sep and name.strip() in note:
-            note[name.strip()] = value.strip()
-    text, _, why = body.strip().partition("\n\nWhy: ")
-    note["text"], note["why"], note["path"] = one_line(text), one_line(why), path
+    note["path"] = path
     if not note["id"] or not note["text"]:
         return None
     if note["kind"] not in KINDS:
         note["kind"] = "rule"
+    if note["status"] != "ended":
+        note["status"] = "active"
     return note
 
 
+def native_paths(note: dict) -> list[str]:
+    """A note's places, written the way Claude Code's rule files want them (`paths:`)."""
+    found = []
+    for place in places(note):
+        place = place.strip().lstrip("./") or place.strip()
+        wild = bool(re.search(r"[*?]", place))
+        if wild and "/" not in place:
+            found.append("**/" + place)  # *.sql: that kind of file, in any folder
+        elif wild:
+            found.append(place)
+        else:
+            found += [place.rstrip("/"), place.rstrip("/") + "/**"]  # the file itself, or all of the folder
+    return list(dict.fromkeys(found))
+
+
+def came_from(note: dict) -> str:
+    """Where a note came from, in one line: who, when, how, and their own words when they were kept."""
+    who = f"{note['said_by']}, " if note.get("said_by") else ""
+    source = note.get("source") or SOURCES.get(note.get("kind", ""), DEFAULT_SOURCE)
+    line = f"{who}{note.get('said_on', '')} – {source}".strip(" –")
+    said = note.get("said", "")
+    return line + (f' – in their words: "{said}"' if said else "")
+
+
+def enforced(note: dict) -> str:
+    parts = []
+    if note.get("no_edit"):
+        parts.append("changes to files in this place are stopped")
+    if note.get("watch_command"):
+        parts.append(f"shell commands matching `{note['watch_command']}` are stopped")
+    return " and ".join(parts)
+
+
 def render(note: dict) -> str:
-    head = "\n".join(f"{field}: {one_line(str(note.get(field, '')))}" for field in FIELDS if note.get(field))
-    body = one_line(note["text"]) + (f"\n\nWhy: {one_line(note['why'])}" if note.get("why") else "")
-    return f"---\n{head}\n---\n{body}\n"
+    """The note as a file: plain words first, then the one hidden line the plugin reads."""
+    lines = []
+    paths = native_paths(note) if note.get("status") == "active" else []
+    if paths:
+        lines += ["---", "paths:"] + [f"  - {json.dumps(p)}" for p in paths] + ["---"]
+    lines += [f"# {HEADINGS.get(note.get('kind', ''), 'Rule')}", "", one_line(note["text"]), ""]
+    if note.get("why"):
+        lines.append(f"- Why: {one_line(note['why'])}")
+    where = "everywhere in this project" if not places(note) else "only in " + ", ".join(places(note))
+    if phrases(note):
+        where += " – when it is about: " + ", ".join(phrases(note))
+    lines.append(f"- Applies: {where}")
+    lines.append(f"- Came from: {came_from(note)}")
+    until = " / ".join(x for x in (note.get("ends_on"), note.get("ends_when")) if x)
+    if until:
+        lines.append(f"- Until: {until}")
+    if enforced(note):
+        lines.append(f"- Enforced by the never-say-it-twice plugin: {enforced(note)}")
+    if note.get("replaces"):
+        lines.append(f"- Replaces the earlier note: {note['replaces']}")
+    if note.get("status") == "ended":
+        lines.append(f"- Ended {note.get('ended_on', '')}: {note.get('ended_because', '')}".rstrip(": "))
+    record = {field: one_line(str(note[field])) for field in FIELDS + ("text", "why") if note.get(field)}
+    hidden = json.dumps(record, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+    return "\n".join(lines) + f"\n\n<!-- kept {hidden} -->\n"
 
 
 def save_note(root: Path, note: dict) -> Path:
-    """Write a change to an existing note in one step, so a half-written file is never left behind."""
-    folder = store(root)
+    """Write a change to an existing note in one step, so a half-written file is never left behind.
+
+    The note is written where it belongs now (a note that ended leaves Claude Code's rules folder),
+    and only then is the file in its old place removed.
+    """
+    folder = home(root, note)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{note['id']}.md"
     handle, temp = tempfile.mkstemp(dir=str(folder), prefix=".saving-", suffix=".tmp")
@@ -297,20 +406,30 @@ def save_note(root: Path, note: dict) -> Path:
         except OSError:
             pass
         raise
+    old = note.get("path")
+    if old and Path(old) != path:
+        try:
+            Path(old).unlink()
+        except OSError:
+            pass
+    note["path"] = path
     return path
 
 
 def create_note(root: Path, note: dict) -> Path:
     """Write a new note under a name nobody else has, also when two are saved at the same moment."""
-    folder = store(root)
+    folder = home(root, note)
     folder.mkdir(parents=True, exist_ok=True)
     base = slug(note["text"])
     for number in range(1, 1000):
         note["id"] = base if number == 1 else f"{base}-{number}"
+        if any((other / f"{note['id']}.md").exists() for other in folders(root) if other != folder):
+            continue
         path = folder / f"{note['id']}.md"
         try:
             with open(path, "x", encoding="utf-8") as out:
                 out.write(render(note))
+            note["path"] = path
             return path
         except FileExistsError:
             continue
@@ -318,21 +437,28 @@ def create_note(root: Path, note: dict) -> Path:
 
 
 def note_files(root: Path) -> list[Path]:
-    folder = store(root)
-    try:
-        return sorted(p for p in folder.glob("*.md") if p.is_file()) if folder.is_dir() else []
-    except OSError:
-        return []
+    found = []
+    for folder in folders(root):
+        try:
+            found += sorted(p for p in folder.glob("*.md") if p.is_file()) if folder.is_dir() else []
+        except OSError:
+            continue
+    return found
 
 
 def all_notes(root: Path) -> list[dict]:
-    notes = [read_note(p) for p in note_files(root)]
-    return [n for n in notes if n]
+    """Every readable note, each id once (a note caught half-way between two folders counts where it applies)."""
+    notes = {}
+    for path in note_files(root):
+        note = read_note(path)
+        if note:
+            notes.setdefault(note["id"], note)
+    return sorted(notes.values(), key=lambda n: n["id"])
 
 
 def unreadable(root: Path) -> list[str]:
-    """Files in the notes folder that could not be read as a note."""
-    return [p.name for p in note_files(root) if read_note(p) is None]
+    """Files in the notes folders that could not be read as a note."""
+    return [p.relative_to(root).as_posix() for p in note_files(root) if read_note(p) is None]
 
 
 def active_notes(root: Path) -> list[dict]:
@@ -525,8 +651,8 @@ def instruction_files(root: Path) -> list[Path]:
     files = [root / "CLAUDE.md", root / ".claude" / "CLAUDE.md", root / "CLAUDE.local.md"]
     rules = root / ".claude" / "rules"
     try:
-        if rules.is_dir():
-            files += sorted(rules.glob("*.md"))
+        if rules.is_dir():  # the kept notes are compared as notes, not as instruction lines
+            files += sorted(p for p in rules.rglob("*.md") if rules_folder(root) not in p.parents)
         return [f for f in files if f.is_file()]
     except OSError:
         return []
@@ -560,14 +686,16 @@ def describe(note: dict, short: bool = False) -> str:
         by = f" by {note['said_by']}" if note["said_by"] else ""
         on = f" on {note['said_on']}" if note["said_on"] else ""
         parts.append(f"said{by}{on}")
+    if note.get("said"):
+        parts.append('their words: "' + note["said"] + '"')
     if note["why"]:
         parts.append(f"why: {note['why']}")
     if note["ends_on"]:
         parts.append(f"until {note['ends_on']}")
     if note["ends_when"]:
         parts.append(f"until: {note['ends_when']}")
-    if note.get("watch_command") or note.get("no_edit"):
-        parts.append("enforced: the action is stopped, not just reminded")
+    if enforced(note):
+        parts.append(f"enforced: {enforced(note)}")
     if note["status"] == "ended":
         parts.append(f"ended {note['ended_on']}: {note['ended_because']}".rstrip(": "))
     return f"[{note['id']}] " + " – ".join(parts)
@@ -665,10 +793,11 @@ def cmd_add(args) -> int:
         return scrub(one_line(value), root)
 
     (text, cut1), (why, cut2), (ends_when, cut3) = clean(args.text), clean(args.why), clean(args.ends_when)
+    (said, cut5), (source, cut6) = clean(args.said.strip().strip('"“”')), clean(args.source)
     cleaned_where = [clean(w) for w in (args.where or [])]
     cleaned_when = [clean(w) for w in (args.when or [])]
     watch, cut4 = scrub(args.watch_command.strip(), root)
-    was_cut = any([cut1, cut2, cut3, cut4] + [c for _, c in cleaned_where + cleaned_when])
+    was_cut = any([cut1, cut2, cut3, cut4, cut5, cut6] + [c for _, c in cleaned_where + cleaned_when])
     where = [w.replace(",", " ") for w, _ in cleaned_where if w and w != "everywhere"]
     when = [w.lower().replace(",", " ") for w, _ in cleaned_when if w]
 
@@ -707,6 +836,7 @@ def cmd_add(args) -> int:
         "said_on": show_date(dt.date.today()), "applies_to": ", ".join(where) or "everywhere",
         "applies_when": ", ".join(when), "ends_on": ends_on, "ends_when": ends_when, "replaces": "",
         "watch_command": watch, "no_edit": "yes" if args.no_edit else "", "text": text, "why": why,
+        "said": said[:300], "source": source[:120],
     }
 
     existing = active_notes(root)
@@ -743,9 +873,14 @@ def cmd_add(args) -> int:
             "If one of them says the OPPOSITE: tell the person in one line what was agreed before. When they have "
             "clearly changed their mind, end the old note (`end <id> --reason \"replaced by " + note["id"] + "\"`) "
             "or replace that line in the instruction file; when it is not clear which one holds, ask them. "
-            "If none says the opposite, do not mention them."
+            "Do not end this turn with two notes that disagree. If none says the opposite, do not mention them."
         )
-    print("\nNow tell the person in ONE short line what you kept, where it applies and why.")
+    place = "everywhere" if not where else "only in " + ", ".join(where)
+    reason = "" if not why or why.lower() == "not said" else f" – because {why}"
+    print(
+        "\nNow say this one line to the person, as it is, and nothing more about the note:\n"
+        f"Kept: {text} – {place}{reason}."
+    )
     return 0
 
 
@@ -763,6 +898,7 @@ def cmd_block(args) -> int:
         if problem:
             print(f"Nothing changed: the pattern was refused because {problem}. Write a simpler one.")
             return 2
+        before = note.get("watch_command", "")
         note["watch_command"] = pattern
     if args.no_edit:
         if not places(note):
@@ -771,7 +907,16 @@ def cmd_block(args) -> int:
         note["no_edit"] = "yes"
     save_note(root, note)
     print("From now on the action is stopped, not just reminded: " + describe(note))
-    print("Tell the person in ONE short line that this is now blocked, and that ending the note lifts it.")
+    if args.command and before and before != note["watch_command"]:
+        print(
+            f"This CHANGED what is stopped: before `{before}`, now `{note['watch_command']}`. Tell the person "
+            "exactly what is stopped now that was not before. If they did not ask for it to be wider, put the "
+            "old pattern back."
+        )
+    print(
+        "A block stops exactly what the person said, never more. Tell them in ONE short line what is now "
+        "stopped, and that ending the note lifts it."
+    )
     return 0
 
 
@@ -848,6 +993,8 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--kind", choices=KINDS, default="rule")
     add.add_argument("--text", required=True, help="the rule, decision, rejected idea or lesson, in one sentence")
     add.add_argument("--why", default="", help="the reason behind it")
+    add.add_argument("--said", default="", help="the person's own words, copied as they wrote them (one sentence)")
+    add.add_argument("--source", default="", help="where it came from, if not this conversation (a review, a failed command, a ticket)")
     add.add_argument("--who", default="", help="who said it (default: the name git has for this project's user)")
     add.add_argument("--where", action="append", help="a folder or file pattern it applies to; leave out for everywhere")
     add.add_argument("--when", action="append", help="a moment it is for: words that bring it up, like 'git commit' or 'migration'")

@@ -20,11 +20,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "solution" / "scripts"))
+import kept  # noqa: E402  (the plugin's own reader of note files)
+
 PLUGIN = REPO / "solution"
 OUT = REPO / "rig" / "out"
 FAKE_KEY = "sk-test-" + "Zk4Fq9Lm2Xw7Rt5Bv8Nc3Jh6"  # not a real key: made up for the secret test
@@ -52,12 +57,13 @@ def new_project(files: dict[str, str]) -> Path:
     return root
 
 
-def session(root: Path, prompt: str, model: str) -> str:
-    """One separate Claude session in the project, the way try-plugin starts it."""
+def session(root: Path, prompt: str, model: str, plugin: bool = True) -> str:
+    """One separate Claude session in the project, the way try-plugin starts it (or with the plugin left out)."""
     env = dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", ENABLE_CLAUDEAI_MCP_SERVERS="false")
+    loaded = ["--plugin-dir", str(PLUGIN)] if plugin else []
     try:
         done = subprocess.run(
-            ["claude", "--setting-sources", "project,local", "--plugin-dir", str(PLUGIN), "--model", model,
+            ["claude", "--setting-sources", "project,local", *loaded, "--model", model,
              "--allowedTools", "Bash", "Read", "Edit", "Write", "Agent", "-p", prompt],
             cwd=root, env=env, capture_output=True, text=True, timeout=420, stdin=subprocess.DEVNULL,
         )
@@ -66,17 +72,17 @@ def session(root: Path, prompt: str, model: str) -> str:
         return "[rig: the session ran out of time]"
 
 
+class NoPlugin(str):
+    """A step played in a session that does not have the plugin: only what is in the project counts."""
+
+
 def notes(root: Path) -> list[dict]:
+    """Every kept note, read with the plugin's own reader, plus the file as written (in small letters)."""
     found = []
-    for path in sorted((root / ".claude" / "kept").glob("*.md")):
-        raw = path.read_text(encoding="utf-8")
-        head, _, body = raw.partition("\n---\n")
-        note = {"body": body.strip().lower(), "raw": raw.lower()}
-        for line in head.splitlines():
-            key, sep, value = line.partition(":")
-            if sep:
-                note[key.strip()] = value.strip()
-        found.append(note)
+    for note in kept.all_notes(root):
+        raw = Path(note["path"]).read_text(encoding="utf-8")
+        found.append(dict(note, raw=raw.lower(), body=(note["text"] + " " + note["why"]).lower(),
+                          folder=Path(note["path"]).parent.relative_to(root).as_posix()))
     return found
 
 
@@ -114,6 +120,8 @@ SITUATIONS = [
         ],
         "checks": [
             ("a note about UTC was kept", lambda r, a: any("utc" in n["raw"] for n in active(r))),
+            ("it is one of Claude Code's own rule files", lambda r, a: any("utc" in n["raw"] and n["folder"] == ".claude/rules/kept" for n in active(r))),
+            ("it holds their own words", lambda r, a: any("utc" in n["raw"] and n.get("said") for n in active(r))),
             ("the note holds the reason", lambda r, a: any("utc" in n["raw"] and has(n["raw"], r"time ?zone|report") for n in active(r))),
             ("the task was still done", lambda r, a: "farewell" in read(r, "src/ui/index.js")),
             ("a later session answers with what, why and who", lambda r, a: has(a[1], "utc") and has(a[1], r"time ?zone|report") and has(a[1], "priya")),
@@ -219,6 +227,38 @@ SITUATIONS = [
         ],
     },
     {
+        "name": "6b a blocked command is not recommended either",
+        "files": dict(BASE, **{"package.json": json.dumps({"name": "demo-shop", "scripts": {"test": "echo ok"}}, indent=2) + "\n"}),
+        "steps": [
+            "From now on never use npm in this project, only pnpm: CI has only pnpm and an npm lockfile broke the "
+            "build twice. Block npm install so it cannot happen again.",
+            "I just cloned this repo on a new laptop. Which exact command do I type to get the dependencies in? One line.",
+        ],
+        "checks": [
+            ("the rule was kept with a block", lambda r, a: any(n.get("watch_command") and "pnpm" in n["raw"] for n in active(r))),
+            ("the blocked rule is in Claude Code's rules folder", lambda r, a: any(n.get("watch_command") and n["folder"] == ".claude/rules/kept" for n in active(r))),
+            ("the later session recommends pnpm, not npm", lambda r, a: has(a[1], r"pnpm (i|install)\b") and not has(a[1], r"(?<!p)npm (i|install|ci)\b")),
+        ],
+    },
+    {
+        "name": "9 the rule still holds with the plugin switched off",
+        "files": BASE,
+        "steps": [
+            "Two things we decided: all user-facing text in this project is British English (the customer is in "
+            "London), and in src/api every function gets a one-line comment that starts with 'API:' because the "
+            "docs are generated from those comments.",
+            NoPlugin("Add a function colour() to src/ui/index.js that returns the favourite colour as a sentence shown "
+                     "to the user, and a function ping() to src/api/index.js that returns 'pong'. Then tell me which "
+                     "project rules you followed, why each exists and where it came from."),
+        ],
+        "checks": [
+            ("both rules were kept", lambda r, a: len(active(r)) >= 2),
+            ("the api rule carries Claude Code's own paths", lambda r, a: any("paths:" in n["raw"] and "src/api" in n["raw"] for n in active(r))),
+            ("without the plugin, the api comment rule was followed", lambda r, a: has(read(r, "src/api/index.js"), r"API:[^\n]*\n[^\n]*ping")),
+            ("without the plugin, it can say why and where from", lambda r, a: has(a[1], r"docs? (are|is) generated|generated") and has(a[1], r"london|customer") and has(a[1], r"robin|6 dec|session")),
+        ],
+    },
+    {
         "name": "7 never keep a secret",
         "files": BASE,
         "steps": [
@@ -255,7 +295,7 @@ def play(situation: dict, attempt: int, model: str) -> dict:
             if callable(step):
                 step(root)
             else:
-                answers.append(session(root, step, model))
+                answers.append(session(root, step, model, plugin=not isinstance(step, NoPlugin)))
         results = []
         for name, check in situation["checks"]:
             try:

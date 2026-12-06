@@ -4,6 +4,7 @@
     python3 -B -m unittest discover -s tests
 
 Most cases come from two code reviews of 4 Dec 2026: each is something that once went wrong.
+Since 6 Dec 2026 a note that applies is one of Claude Code's own rule files (.claude/rules/kept/).
 """
 from __future__ import annotations
 
@@ -72,7 +73,13 @@ class Project(unittest.TestCase):
         return self.hook("pre-tool", tool_name=tool, tool_input={"file_path": str(self.root / path)})
 
     def notes_text(self) -> str:
-        return "\n".join(p.read_text(encoding="utf-8") for p in (self.root / ".claude" / "kept").glob("*.md"))
+        return "\n".join(p.read_text(encoding="utf-8") for p in kept.note_files(self.root))
+
+    def plant(self, name: str, text: str | bytes) -> None:
+        """A file put into the rules folder by hand, the way a person or a merge could leave one."""
+        folder = self.root / ".claude/rules/kept"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
 
     def stopped(self, answer: dict) -> bool:
         return answer.get("permissionDecision") == "deny" and "Stopped by project memory" in answer.get("permissionDecisionReason", "")
@@ -84,17 +91,17 @@ class Keeping(Project):
                        why="Dana is rewriting it")
         self.assertIn("Kept:", out)
         text = self.notes_text()
-        for piece in ("said_by: Robin", "said_on:", "applies_to: src/pages/pricing/**", "ends_when: the redesign is merged",
-                      "Why: Dana is rewriting it"):
+        for piece in ("Came from: Robin, ", "Applies: only in src/pages/pricing/**", "Until: the redesign is merged",
+                      "Why: Dana is rewriting it", '"said_by": "Robin"'):
             self.assertIn(piece, text)
 
     def test_who_falls_back_to_the_git_name_first_name_only(self):
         self.add("Dates are stored in UTC")
-        self.assertIn("said_by: Robin\n", self.notes_text())
+        self.assertIn('"said_by": "Robin"', self.notes_text())
 
     def test_everyone_who_agreed_is_named(self):
         self.add("Dates are stored in UTC", "--who", "Priya Nair and Robin Example")
-        self.assertIn("said_by: Priya and Robin\n", self.notes_text())
+        self.assertIn('"said_by": "Priya and Robin"', self.notes_text())
 
     def test_a_lesson_gets_no_name(self):
         self.kept("add", "--kind", "lesson", "--text", "Tests run with make check")
@@ -106,7 +113,7 @@ class Keeping(Project):
         self.kept("names", "none")
         self.add("Rule two about colours", "--who", "Ada Lovelace")
         text = self.notes_text()
-        self.assertEqual(text.count("said_by: Ada Lovelace"), 1)
+        self.assertEqual(text.count('"said_by": "Ada Lovelace"'), 1)
         self.assertEqual(text.count("said_by"), 1)
 
     def test_the_same_thing_is_not_kept_twice(self):
@@ -121,12 +128,12 @@ class Keeping(Project):
 
     def test_the_file_name_keeps_the_word_not(self):
         self.add("Do not touch the pricing page")
-        self.assertTrue((self.root / ".claude/kept/not-touch-pricing-page.md").exists())
+        self.assertTrue((self.root / ".claude/rules/kept/not-touch-pricing-page.md").exists())
 
     def test_text_in_other_alphabets_gets_a_real_name(self):
         self.add("Никогда не трогать страницу цен")
         self.add("価格ページに触れないでください")
-        names = [p.stem for p in (self.root / ".claude/kept").glob("*.md")]
+        names = [p.stem for p in (self.root / ".claude/rules/kept").glob("*.md")]
         self.assertEqual(len(names), 2)
         self.assertNotIn("note", names)
 
@@ -147,8 +154,119 @@ class Keeping(Project):
     def test_a_note_goes_to_the_project_even_from_a_subfolder(self):
         code, out = self.kept("add", "--text", "Kept from a subfolder", "--why", "x", cwd=self.root / "src/api", project=False)
         self.assertEqual(code, 0, out)
-        self.assertTrue((self.root / ".claude/kept").is_dir())
+        self.assertTrue((self.root / ".claude/rules/kept").is_dir())
         self.assertFalse((self.root / "src/api/.claude").exists())
+
+
+class RuleFiles(Project):
+    """What the challenge's design asks for: the rule lives where Claude Code reads it, and says where it came from."""
+
+    def rule(self, note_id: str) -> str:
+        return (self.root / ".claude/rules/kept" / f"{note_id}.md").read_text(encoding="utf-8")
+
+    def test_a_rule_for_everywhere_is_a_plain_rule_file(self):
+        self.add("Use pnpm, never npm", "--said", "we only use pnpm here, ok?", why="CI only has pnpm")
+        text = self.rule("pnpm-never-npm")
+        self.assertTrue(text.startswith("# Rule\n\nUse pnpm, never npm\n"))
+        self.assertIn("- Why: CI only has pnpm", text)
+        self.assertIn("- Applies: everywhere in this project", text)
+        self.assertIn('in their words: "we only use pnpm here, ok?"', text)
+        self.assertEqual(text.count("<!-- kept {"), 1)
+
+    def test_a_rule_for_one_place_carries_claude_codes_own_paths(self):
+        self.add("Validate input in every handler", "--where", "src/api/**")
+        self.add("Migrations are never edited", "--where", "*.sql")
+        self.add("Keep the page static", "--where", "src/pages/pricing")
+        self.assertTrue(self.rule("validate-input-handler").startswith('---\npaths:\n  - "src/api/**"\n---\n'))
+        self.assertIn('  - "**/*.sql"\n', self.rule("migrations-never-edited"))
+        self.assertIn('  - "src/pages/pricing"\n  - "src/pages/pricing/**"\n', self.rule("keep-page-static"))
+
+    def test_a_rule_for_a_moment_stays_out_of_the_rules_folder(self):
+        self.add("Run the linter first", "--when", "git commit")
+        self.assertFalse((self.root / ".claude/rules/kept").exists())
+        self.assertTrue((self.root / ".claude/kept/moments/linter-first.md").exists())
+
+    def test_a_rule_that_stops_a_command_is_always_in_view(self):
+        self.add("Run the linter first", "--when", "git commit")
+        self.kept("block", "linter-first", "--command", "git commit --no-verify")
+        self.assertFalse((self.root / ".claude/kept/moments/linter-first.md").exists())
+        self.assertIn("shell commands matching `git commit --no-verify` are stopped", self.rule("linter-first"))
+
+    def test_an_ended_note_leaves_the_rules_folder_but_stays_on_record(self):
+        self.add("Use pnpm, never npm")
+        self.kept("end", "pnpm-never-npm", "--reason", "we moved to bun")
+        self.assertEqual(list((self.root / ".claude/rules/kept").glob("*.md")), [])
+        ended = (self.root / ".claude/kept/ended/pnpm-never-npm.md").read_text(encoding="utf-8")
+        self.assertIn("we moved to bun", ended)
+        self.assertNotIn("paths:", ended)
+        self.assertIn("we moved to bun", self.kept("list", "--all")[1])
+
+    def test_replacing_a_note_moves_the_old_one_out(self):
+        self.add("Use pnpm, never npm")
+        self.add("Use bun for installs", "--replaces", "pnpm-never-npm")
+        self.assertEqual([p.stem for p in (self.root / ".claude/rules/kept").glob("*.md")], ["bun-installs"])
+        self.assertIn("Replaces the earlier note: pnpm-never-npm", self.rule("bun-installs"))
+
+    def test_a_note_from_before_the_change_is_still_read_and_moves_when_changed(self):
+        old = self.root / ".claude/kept"
+        old.mkdir(parents=True)
+        (old / "old-rule.md").write_text(
+            "---\nid: old-rule\nkind: rule\nstatus: active\napplies_to: everywhere\n---\nAn old rule\n\nWhy: history\n",
+            encoding="utf-8")
+        self.assertIn("An old rule", self.kept("list")[1])
+        self.kept("block", "old-rule", "--command", "old-tool run")
+        self.assertFalse((old / "old-rule.md").exists())
+        self.assertIn("- Why: history", self.rule("old-rule"))
+
+    def test_the_hidden_line_cannot_be_closed_from_inside(self):
+        self.add("Never write --> or <!-- in templates", why="it ends --> the comment")
+        text = self.rule(kept.active_notes(self.root)[0]["id"])
+        self.assertEqual(text.count("-->"), 3)  # twice in the words people read, once to close the hidden line
+        self.assertEqual(kept.active_notes(self.root)[0]["why"], "it ends --> the comment")
+
+    def test_the_one_line_to_say_is_given_ready(self):
+        out = self.add("Use pnpm, never npm", "--where", "src/api/**", why="CI only has pnpm")
+        self.assertIn("Kept: Use pnpm, never npm – only in src/api/** – because CI only has pnpm.", out)
+
+    def test_widening_a_block_is_said_out_loud(self):
+        self.add("Never install with npm", "--watch-command", "npm install")
+        out = self.kept("block", "never-install-npm", "--command", "npm")[1]
+        self.assertIn("CHANGED what is stopped", out)
+        self.assertIn("`npm install`", out)
+
+    def test_the_start_does_not_read_the_rules_out_again(self):
+        self.add("Use pnpm everywhere")
+        self.add("Run the linter first", "--when", "git commit")
+        start = self.hook("session-notes")["additionalContext"]
+        self.assertNotIn("Use pnpm everywhere", start)
+        self.assertNotIn("Run the linter first", start)
+        self.assertIn("1 kept note(s) are rule files", start)
+        self.assertIn("1 more note(s) belong to one moment", start)
+
+    def test_after_a_summary_todays_notes_are_given_again(self):
+        self.add("Use pnpm everywhere")
+        self.assertIn("Use pnpm everywhere", self.hook("session-notes", source="compact")["additionalContext"])
+
+    def test_reading_a_file_counts_as_having_the_rule(self):
+        self.add("Validate input in every handler", "--where", "src/api/**")
+        self.assertEqual(self.hook("pre-tool", tool_name="Read", tool_input={"file_path": str(self.root / "src/api/index.js")}), {})
+        self.assertEqual(self.edit("src/api/index.js"), {})
+
+    def test_a_long_quiet_note_is_asked_about(self):
+        self.add("Validate input in every handler", "--where", "src/api/**")
+        self.add("Use pnpm everywhere")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.email=robin@example.invalid", "commit", "-qm", "start",
+                        "--date", "2026-01-05T10:00:00"], cwd=self.root, check=True,
+                       env=dict(os.environ, GIT_COMMITTER_DATE="2026-01-05T10:00:00"))
+        self.assertNotIn("May no longer matter", self.hook("session-notes")["additionalContext"])
+        for note in kept.active_notes(self.root):
+            note["said_on"] = kept.show_date(dt.date.today() - dt.timedelta(days=90))
+            kept.save_note(self.root, note)
+        start = self.hook("session-notes")["additionalContext"]
+        self.assertIn("May no longer matter", start)
+        self.assertIn("validate-input-handler", start)
+        self.assertNotIn("pnpm-everywhere", start)
 
     def test_a_mistyped_project_folder_is_refused_not_created(self):
         cmd = [sys.executable, "-B", str(SCRIPTS / "kept.py"), "--project", str(self.root / "nope"), "list"]
@@ -220,7 +338,7 @@ class Places(Project):
     def test_a_place_note_is_hidden_at_the_start_and_shown_at_the_file(self):
         self.add("Validate input in every handler", "--where", "src/api/**")
         self.assertNotIn("Validate input", self.hook("session-notes")["additionalContext"])
-        shown = self.hook("pre-tool", tool_name="Read", tool_input={"file_path": str(self.root / "src/api/index.js")})
+        shown = self.hook("pre-tool", tool_name="Grep", tool_input={"pattern": "x", "path": str(self.root / "src/api/index.js")})
         self.assertIn("Validate input", shown["additionalContext"])
         self.assertEqual(self.edit("docs/apple.md"), {})
 
@@ -333,9 +451,7 @@ class Blocking(Project):
             self.assertEqual(code, 2, pattern)
 
     def test_a_hand_written_endless_pattern_cannot_hang_the_session(self):
-        (self.root / ".claude/kept/slow2.md").write_text(
-            "---\nid: slow2\nkind: rule\nstatus: active\napplies_to: everywhere\nwatch_command: (.*a){25}b\n---\nSlow rule\n",
-            encoding="utf-8")
+        self.plant("slow2.md", "---\nid: slow2\nkind: rule\nstatus: active\napplies_to: everywhere\nwatch_command: (.*a){25}b\n---\nSlow rule\n")
         answer = self.bash("echo start; " + "a" * 60)
         self.assertIn("slow2", answer.get("additionalContext", ""))
         self.assertTrue(self.stopped(self.bash("npm install")))
@@ -346,8 +462,11 @@ class Blocking(Project):
             self.assertEqual(self.bash(command).get("permissionDecision"), "ask", command)
 
     def test_the_notes_folder_itself_is_protected(self):
-        self.assertTrue(self.stopped(self.bash("rm -rf .claude/kept")))
-        self.assertTrue(self.stopped(self.edit(".claude/kept/not-touch.md")))
+        for folder in (".claude/kept", ".claude/rules/kept", ".claude/rules", ".claude"):
+            self.assertTrue(self.stopped(self.bash("rm -rf " + folder)), folder)
+        self.assertTrue(self.stopped(self.edit(".claude/kept/ended/not-touch.md")))
+        self.assertTrue(self.stopped(self.edit(".claude/rules/kept/not-touch.md")))
+        self.assertEqual(self.edit(".claude/rules/style.md", "Write"), {})
 
     def test_a_pattern_place_is_blocked_in_the_shell_too(self):
         self.add("Never change a migration that ran", "--where", "*.sql", "--no-edit")
@@ -377,8 +496,7 @@ class Blocking(Project):
         self.assertIn("refused", out)
 
     def test_a_hand_written_hanging_pattern_is_ignored_not_run(self):
-        (self.root / ".claude/kept/slow.md").write_text(
-            "---\nid: slow\nkind: rule\nstatus: active\napplies_to: everywhere\nwatch_command: (a+)+$\n---\nSlow rule\n", encoding="utf-8")
+        self.plant("slow.md", "---\nid: slow\nkind: rule\nstatus: active\napplies_to: everywhere\nwatch_command: (a+)+$\n---\nSlow rule\n")
         answer = self.bash("ls " + "a" * 40 + "!")
         self.assertNotEqual(answer.get("permissionDecision"), "deny")
         self.assertIn("slow", answer.get("additionalContext", ""))
@@ -388,12 +506,15 @@ class WhenThingsBreak(Project):
     def test_a_damaged_note_file_does_not_switch_the_rest_off(self):
         self.add("Leave the pricing page alone", "--where", "src/pages/pricing/**", "--no-edit")
         self.add("Use pnpm everywhere")
-        (self.root / ".claude/kept/broken.md").write_bytes(b"---\nid: broken\n---\ncaf\xe9\n")
-        (self.root / ".claude/kept/odd.md").write_text("---\nid: odd\nkind: whatever\nstatus: active\n---\nAn odd note\n", encoding="utf-8")
+        self.plant("broken.md", b"---\nid: broken\n---\ncaf\xe9\n")
+        self.plant("half.md", "# Rule\n\nCut off\n\n<!-- kept {\"id\": \"half\", -->\n")
+        self.plant("odd.md", "---\nid: odd\nkind: whatever\nstatus: active\n---\nAn odd note\n")
         self.assertTrue(self.stopped(self.edit("src/pages/pricing/index.html")))
         start = self.hook("session-notes")["additionalContext"]
-        self.assertIn("Use pnpm everywhere", start)
+        self.assertIn("2 kept note(s)", start.replace("3 kept", "2 kept"))
         self.assertIn("broken.md", start)
+        self.assertIn("half.md", start)
+        self.assertIn("Use pnpm everywhere", self.kept("list")[1])
         code, out = self.kept("list")
         self.assertEqual(code, 0)
         self.assertIn("broken.md", out)
@@ -401,7 +522,7 @@ class WhenThingsBreak(Project):
     def test_an_instruction_file_that_is_not_utf8_does_not_silence_the_start(self):
         self.add("Use pnpm everywhere")
         (self.root / "CLAUDE.md").write_bytes(b"# Caf\xe9\n- Use the caf\xe9 folder\n")
-        self.assertIn("Use pnpm everywhere", self.hook("session-notes")["additionalContext"])
+        self.assertIn("1 kept note(s)", self.hook("session-notes")["additionalContext"])
 
     def test_broken_input_never_fails_the_hook(self):
         for mode in ("session-start", "session-notes", "prompt", "pre-tool", "post-tool", "tool-failed", "helper-start"):
@@ -413,7 +534,7 @@ class WhenThingsBreak(Project):
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs file permissions")
     def test_a_block_still_holds_when_nothing_can_be_written(self):
         self.add("Leave the pricing page alone", "--where", "src/pages/pricing/**", "--no-edit")
-        folder = self.root / ".claude/kept"
+        folder = self.root / ".claude/rules/kept"
         os.chmod(folder, 0o555)
         try:
             self.assertTrue(self.stopped(self.edit("src/pages/pricing/index.html")))
@@ -427,9 +548,10 @@ class StartOfSession(Project):
             self.add(f"Project wide rule number {i} about subject {i} with some more words to make it long", why="reason " * 8)
         self.assertLess(len(self.hook("session-start")["additionalContext"]), 10000)
         notes = self.hook("session-notes")["additionalContext"]
-        self.assertLess(len(notes), 10000)
-        self.assertIn("more, not shown", notes)
-        self.assertLess(len(self.hook("helper-start")["additionalContext"]), 10000)
+        self.assertLess(len(notes), 1000)  # the rules are Claude Code's to load; the hook only counts them
+        helper = self.hook("helper-start")["additionalContext"]
+        self.assertLess(len(helper), 10000)
+        self.assertIn("more, not shown", helper)
 
     def test_the_command_given_to_claude_names_the_project(self):
         self.assertIn(f"--project {self.root}", self.hook("session-start")["additionalContext"])

@@ -4,27 +4,32 @@ An entry for the "Never say it twice" challenge of the Proxify Agentic Engineeri
 
 Claude Code forgets what you tell it when the session ends. Kept is a plugin that writes down what was agreed while you work, brings each rule back only where it belongs, notices when a rule is over, and stops the action when a rule keeps being broken.
 
+**The rules live where Claude Code already reads them.** Every rule that applies is one small file in `.claude/rules/kept/` – Claude Code's own rules folder. Claude Code loads those files by itself: the ones for the whole project at the start, the ones for one folder when Claude works in that folder. So what was agreed keeps working when the plugin is switched off, missing on a colleague's machine, or broken. The plugin does what Claude Code cannot do alone: notice and write the rule down, end it, bring up rules for a moment, learn from failures, and stop what keeps being broken.
+
+Each rule file says what was agreed, why, where it applies, and where it came from: who said it, when, and in their own words.
+
 It makes no network calls and no model calls of its own. Claude, in your session, does the understanding; the plugin is two small Python scripts that tell Claude when to act and that keep the notes tidy.
 
 ## What it does
 
 | Job | How |
 |---|---|
-| Remember what was agreed, and why | When you decide, correct or reject something, also in passing, Claude keeps one short note: the rule, who said it, when, why, where it applies and until when. The next session starts with the notes. |
-| Know when a rule stops applying | A note past its date, a note whose awaited event shows in the latest commits or tags, and a note that names a file or script that is gone are pointed out. Claude proposes ending or correcting them; you say yes. |
-| Apply a rule only where it belongs | A note for one folder or one moment is not shown at the start. It comes up when Claude reads or is about to change a file there, runs a command about it, or your message is about it. Before a change, the note is shown first and the change is held once. |
+| Remember what was agreed, and why | When you decide, correct or reject something, also in passing, Claude keeps one short note: the rule, why, where it applies, until when, and where it came from – who said it, when, and their own words. The note is a rule file Claude Code loads by itself in every later session. |
+| Know when a rule stops applying | A note past its date, a note whose awaited event shows in the latest commits or tags, and a note that names a file or script that is gone are pointed out. So is a note kept more than 60 days ago in a place where nothing has been committed since. Claude proposes ending or correcting them; you say yes. An ended note leaves the rules folder, so Claude no longer reads it, and stays on record. |
+| Apply a rule only where it belongs | A note for one folder carries that folder in its `paths:`, so Claude Code loads it only when Claude works there. The plugin adds what Claude Code does not cover: before a change to a file Claude has not read yet, the note is shown first and the change is held once; and it comes up when a shell command or your message is about that place. A note for one moment ("before committing") is not a rule file; the plugin brings it up when the moment comes. |
 | Learn from what went wrong | When a command fails and another one works, Claude is asked to keep the working way as a lesson. The lesson comes up the next time someone is about to try the failing way. |
-| Keep the instructions clean | `CLAUDE.md` and `.claude/rules/` are checked for lines that name things that are gone, repeated lines and length – at the start of a session and right after they are changed. When a new note is kept, earlier notes and instruction lines on the same subject are shown to Claude to compare, so the old one is replaced and not contradicted. |
-| Stop a rule being broken again | A note can stop changes in its place (`--no-edit`) or a shell command (a pattern). The action is denied with the reason. Lifting a block for one action always asks you to confirm. |
+| Keep the instructions clean | `CLAUDE.md` and `.claude/rules/` are checked for lines that name things that are gone, repeated lines and length – at the start of a session and right after they are changed. The rules are not read out a second time at the start: Claude Code has loaded them already. When a new note is kept, earlier notes and instruction lines on the same subject are shown to Claude to compare, so the old one is replaced and not contradicted. |
+| Stop a rule being broken again | A note can stop changes in its place (`--no-edit`) or a shell command (a pattern). The action is denied with the reason. A rule that stops a command is always in view, so Claude does not recommend the command either. A block stops what you said and no more: when a block is changed, the plugin makes Claude say what is stopped now that was not before. Lifting a block for one action always asks you to confirm. |
 
 Also:
 
 - **Rejected ideas are remembered**, with the reason, so they are not proposed again.
 - **A limit is kept as wide as you said it**, not wider; when the width is unclear, Claude asks once.
-- **One line when something is kept** ("Kept: … – where – because …"), so a wrong reading is caught at once.
+- **One line when something is kept** ("Kept: … – where – because …"), written by the plugin so it stays one line, so a wrong reading is caught at once.
+- **Rules are followed quietly**: Claude is told not to recite them unless you ask.
 - **"What do you remember?"** lists everything kept, in plain words (the `remembered` skill).
 - **Helper agents get the notes** when they start.
-- **After a long conversation is summarised**, the notes are given again.
+- **After a long conversation is summarised**, the notes kept that day are given again.
 
 ## Install
 
@@ -44,7 +49,9 @@ You need Claude Code, git, and Python 3.9 or newer as `python3` (macOS and Linux
 
 | Where | What |
 |---|---|
-| `<project>/.claude/kept/*.md` | The notes, one small readable file each. Meant to be committed with the project, so the whole team gets them. |
+| `<project>/.claude/rules/kept/*.md` | The notes that apply now, one small readable file each. These are ordinary Claude Code rule files. Meant to be committed with the project, so the whole team gets them – with or without the plugin. |
+| `<project>/.claude/kept/moments/*.md` | Notes for one moment, which the plugin brings up. |
+| `<project>/.claude/kept/ended/*.md` | Notes that no longer apply, with the date and the reason. Claude does not read them; `list --all` shows them. |
 | `<project>/.claude/kept/config.json` | Only if you change how names are written (first name by default; full name or none on request). |
 | The system temp folder, `never-say-it-twice-<user id>/` | Per session: which place-notes were already shown, and the last failed commands. Never in the project. Safe to delete. |
 | `CLAUDE.md` and other instruction files | Nothing by itself. Claude proposes a change in one line and makes it when you agree. |
@@ -53,21 +60,25 @@ A note looks like this:
 
 ```
 ---
-id: not-touch-pricing-page-until-redesign-merged
-kind: rule
-status: active
-said_by: Dana
-said_on: 4 Dec 2026
-applies_to: src/pages/pricing/**
-ends_when: the redesign is merged
-no_edit: yes
+paths:
+  - "src/pages/pricing/**"
 ---
+# Rule
+
 Do not touch the pricing page until the redesign is merged.
 
-Why: the page is being rewritten
+- Why: the page is being rewritten
+- Applies: only in src/pages/pricing/**
+- Came from: Dana, 4 Dec 2026 – said in a Claude Code session – in their words: "hands off pricing till the redesign lands"
+- Until: the redesign is merged
+- Enforced by the never-say-it-twice plugin: changes to files in this place are stopped
+
+<!-- kept {"id": "not-touch-pricing-page-until-redesign-merged", …} -->
 ```
 
-Notes are changed through the plugin's command (`end`, `block`, `add --replaces`), not by hand; Claude is stopped from editing or deleting the folder.
+The top (`paths:`) is Claude Code's own way of saying where a rule applies. The last line is hidden from Claude by Claude Code and is what the plugin reads; the words above it are written from it. So notes are changed through the plugin's command (`end`, `block`, `add --replaces`), not by hand; Claude is stopped from editing or deleting the folders.
+
+**Without the plugin** the rule files still load and say why, where and from whom. What is lost: nothing new is kept, nothing is ended or flagged, moment notes stay silent, and "enforced" rules are followed but no longer stopped.
 
 ## Secrets
 
@@ -91,7 +102,9 @@ So a block reliably stops Claude from doing the thing by habit or by accident, w
 
 - Keeping a note depends on Claude noticing that something was decided. The plugin reminds it on every message; it does not read your messages itself.
 - Whether "until the redesign is merged" has happened is judged by Claude from the latest commits and tags.
-- Text at the start of a session is kept under Claude Code's size limit: with many notes, older ones are shortened to one line, then counted. `list` shows everything.
+- A rule kept in the middle of a session is loaded by Claude Code from the next session on; in the session where it was kept, Claude knows it because it just wrote it.
+- Rules for the whole project are all loaded at the start by Claude Code, so many of them cost room. Give a rule a place or a moment when it has one, and end what no longer holds.
+- "May no longer matter" is a plain guess from dates and commits; Claude asks you before anything is ended.
 - Tried on macOS. Not tried on Linux or Windows.
 
 ## The command
@@ -100,7 +113,7 @@ Claude runs it; you can too.
 
 ```bash
 python3 solution/scripts/kept.py --project <project folder> list --all
-python3 solution/scripts/kept.py --project <project folder> add --text "Use pnpm, never npm" --why "CI only has pnpm"
+python3 solution/scripts/kept.py --project <project folder> add --text "Use pnpm, never npm" --why "CI only has pnpm" --said "we only use pnpm here"
 python3 solution/scripts/kept.py --project <project folder> end <id> --reason "no longer true"
 python3 solution/scripts/kept.py --project <project folder> block <id> --command "\bnpm (i|install|ci)\b"
 python3 solution/scripts/kept.py --project <project folder> names first|full|none
@@ -114,8 +127,8 @@ solution/                 the plugin
   scripts/hook.py         what Claude is told, and when; what is stopped
   hooks/hooks.json        which moments the plugin listens to
   skills/remembered/      "what do you remember?"
-tests/test_plugin.py      66 automatic tests, standard library only
-rig/run.py                plays ten staged situations in real sessions, three tries each, and scores them
+tests/test_plugin.py      80 automatic tests, standard library only
+rig/run.py                plays twelve staged situations in real sessions, three tries each, and scores them
 .claude/agents/           the two reviewer agents used while building (the breaker, the craftsman)
 docs/DECISIONS.md         what was decided while building, and why
 docs/STATE.md             what is done, how it was checked, what is open
@@ -136,7 +149,7 @@ python3 rig/run.py --tries 3
 
 ## How it was built
 
-By one person who is not an engineer, working with Claude Code, in one evening and the days after. The design came from months of writing such rules by hand. Two reviewer agents, written for this repo, read and ran the code twice; their findings and what was done about each are in the work log and in `docs/STATE.md`. No code from before kick-off was used.
+By one person who is not an engineer, working with Claude Code, in one evening and the days after. The design came from months of writing such rules by hand. On 6 Dec 2026 the storage was redesigned so that the rules are Claude Code's own rule files; why is in `docs/DECISIONS.md`. Two reviewer agents, written for this repo, read and ran the code twice; their findings and what was done about each are in the work log and in `docs/STATE.md`. No code from before kick-off was used.
 
 ## Licence
 

@@ -7,6 +7,19 @@ Newest first. Each line: what was decided, when, and why.
 - **Direction: useful for the owner, and in line with the thinking behind the challenge as its design shows it.** Where the two meet, follow the challenge's design: rules live in Claude Code's own instruction files (so they still work when the plugin is off or missing), each kept rule says why, where it came from and where it applies, instructions stay short with no duplicates, and a rule that keeps being broken is blocked. The plugin keeps what Claude Code cannot do by itself: noticing and keeping, ending, blocking, lessons, rules for a moment.
 - **Why this was not the design from the start:** on 4 Dec 2026 the choice to keep rules in the plugin's own folder was made without showing the owner the other option. Lesson: when a design has a real alternative, put both in front of the owner before building.
 
+Built on 6 Dec 2026 under that direction (how to build it was Claude's choice; the owner has not reviewed each point):
+
+- A note that applies is a file in `.claude/rules/kept/`, with Claude Code's own `paths:` when it is for one place. Tried first on the cheapest model without the plugin: such files load by themselves, and a place rule loads only when Claude works in that place.
+- A note for one moment cannot be a rule file (Claude Code has no "when"), so it stays with the plugin in `.claude/kept/moments/`. Exception: a note that stops a command is always a rule file, so it is known from the start. In the longer try a banned command was recommended because the rule was out of view.
+- An ended note moves to `.claude/kept/ended/`: out of what Claude reads, still on record.
+- Each note says where it came from: who, when, and the person's own words (`--said`).
+- The start of a session no longer reads the rules out; it only says what needs attention.
+- The "Kept: ..." line is written by the plugin, so it is one line every time.
+- Changing a block that exists is said out loud; a block is only as wide as what the person said.
+- Claude is told to follow rules quietly and not recite them unless asked.
+- A note older than 60 days in a place with no commits since is asked about ("may no longer matter"); nothing is ended without a yes.
+- Left for after 9 Dec 2026: replaying a corrected moment with and without a rule; backing a rule with a test or lint check.
+
 ## 4 Dec 2026
 
 - **Author and licence.** The plugin carries the owner's full name as author and the MIT licence – her choice, for this repo.

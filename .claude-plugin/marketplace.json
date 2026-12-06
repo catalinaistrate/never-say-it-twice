@@ -1,5 +1,6 @@
 {
   "name": "never-say-it-twice",
+  "description": "One plugin: a project memory for Claude Code, built for the Never say it twice challenge.",
   "owner": {
     "name": "Catalina Istrate"
   },

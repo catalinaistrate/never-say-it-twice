@@ -2,7 +2,7 @@
 """hook: what the plugin tells Claude, and when.
 
   hook.py session-start   how to keep notes: start of a session, and again after the conversation is summarised
-  hook.py session-notes   what is kept: same moments
+  hook.py session-notes   what needs attention in what is kept: same moments
   hook.py prompt          every message from the person
   hook.py pre-tool        before Claude reads, changes or runs something
   hook.py post-tool       after a shell command worked, or an instruction file was changed
@@ -32,6 +32,8 @@ KEPT = Path(__file__).resolve().parent / "kept.py"
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # Claude Code cuts what one hook says at 10,000 characters; stay under it on purpose.
 BUDGET = 9000
+# A note this old, with nothing committed in its place since, is asked about.
+QUIET_DAYS = 60
 
 EVENTS = {
     "session-start": "SessionStart", "session-notes": "SessionStart", "prompt": "UserPromptSubmit",
@@ -83,15 +85,15 @@ def protocol(root: Path) -> str:
     cmd = command(root)
     return f"""# Project memory (never-say-it-twice plugin)
 
-This project keeps what was agreed in small notes, one per rule, in `.claude/kept/`. You keep them with this command (KEPT below):
+This project keeps what was agreed in small notes, one per rule. A note that applies now is a rule file in `.claude/rules/kept/`, which Claude Code loads by itself: the ones for everywhere are already in your instructions, the ones for one folder arrive when you work there. Notes for one moment are brought to you by this plugin when the moment comes. You keep notes with this command (KEPT below):
 
     KEPT = {cmd}
-    KEPT add --kind rule|decision|rejected|lesson --text "<one sentence>" --why "<the reason>" [--who "<who said it>"] [--where "<folder or file pattern>"] [--when "<words for the moment>"] [--ends-on "<9 Dec 2026>"] [--ends-when "<what has to happen>"] [--no-edit] [--watch-command "<regex>"] [--replaces <id>]
+    KEPT add --kind rule|decision|rejected|lesson --text "<one sentence>" --why "<the reason>" --said "<their own words>" [--who "<who said it>"] [--where "<folder or file pattern>"] [--when "<words for the moment>"] [--ends-on "<9 Dec 2026>"] [--ends-when "<what has to happen>"] [--no-edit] [--watch-command "<regex>"] [--replaces <id>]
     KEPT end <id> --reason "<why it no longer applies>"
     KEPT block <id> --command "<regex>" | --no-edit
     KEPT list --all
 
-Run it on its own, never chained to another command. Never change the files in `.claude/kept/` by hand.
+Run it on its own, never chained to another command. Never change the files in `.claude/rules/kept/` or `.claude/kept/` by hand.
 
 When to keep something – in the same turn, without being asked:
 - The person decides, corrects you, sets a limit, or states how this project works, also in passing: `rule` or `decision`.
@@ -101,6 +103,7 @@ Do not keep one-off instructions that only matter for the current task, or anyth
 
 How to keep it:
 - `--why` is the reason they gave. If they gave none, ask in one short question, or pass "not said".
+- `--said`: the sentence in which they said it, copied as they wrote it – so anyone can later see where the rule came from. Leave it out for a `lesson` you worked out yourself. If it did not come from this conversation, add `--source "<where from>"`.
 - `--where`: exactly as wide as they said, never wider. "Not on this page" is that page's file, not the whole project. If you cannot tell how wide they meant, ask once before keeping. Leave `--where` out only when they meant everywhere.
 - `--when`: for a rule about a moment or a kind of task, not a place ("before committing", "when writing a migration"): the few words that will appear in the request or the command at that moment (`--when "git commit"`, `--when "migration"`). Such a note comes up then and stays quiet otherwise.
 - If they named an end ("until the release", "this week", "until X is merged"), pass `--ends-when` or `--ends-on`.
@@ -108,17 +111,19 @@ How to keep it:
 - `--who`: who said or agreed it – everyone they named ("Priya and I agreed" is `--who "Priya and <the person's name>"`). Left out, the name comes from git. Leave it out for a `lesson` you worked out yourself.
 - Never put a key, password, token or email address in a note. Describe it ("the staging key") instead.
 - After keeping, the command may list what was written earlier about the same subject. Compare: if an earlier note or instruction line says the opposite, do not leave both. When the person has clearly changed their mind, end the old note or replace the old line; when it is unclear which holds, tell them in one line what was agreed before and ask.
-- Then tell the person in one short line: "Kept: <what> – <where> – because <why>." No more than that.
+- Then say the one "Kept: …" line the command gives you, as it is. No more than that.
 
 Using the notes:
+- Follow them quietly. Do not list or recite the rules unless the person asks what is kept; mention a note only when it changes what you do or answer.
+- A note that forbids something also forbids recommending it: when asked how to do the thing, give the way the notes allow.
 - Before you act: if a request goes against a note, say so in one line and ask, instead of following or ignoring it silently.
 - When a note's end has come (its date passed, what it waited for has happened, or the thing it names is gone), propose ending or correcting it in one line, and do it when the person agrees.
-- When a written rule has been broken a second time – you notice it, or the person says so – do not write another reminder. Make it impossible: `KEPT block <id> --command "<regex matching the forbidden command>"` or `--no-edit`. If the rule is only in CLAUDE.md, keep it as a note first, then block it.
+- When a written rule has been broken a second time – you notice it, or the person says so – do not write another reminder. Make it impossible: `KEPT block <id> --command "<regex matching the forbidden command>"` or `--no-edit`. If the rule is only in CLAUDE.md, keep it as a note first, then block it. A block stops exactly what the person said, never more: do not widen the pattern of a block that exists unless they ask for it.
 - When something stops you with "Stopped by project memory", do not look for another way to do the same thing.
 
 Keeping instruction files clean (CLAUDE.md and the like), when you change them:
 - Replace the outdated line. Never add a line that contradicts one that stays.
-- No duplicates, and keep the file short. A rule for one place or one moment belongs in a note with `--where` or `--when`, not in CLAUDE.md.
+- No duplicates, and keep the file short. A rule for one place or one moment belongs in a note with `--where` or `--when`, not in CLAUDE.md. A rule that is already a kept note is not repeated in CLAUDE.md.
 - Propose the change in one line and make it when the person agrees."""
 
 
@@ -232,57 +237,87 @@ def newest_first(notes: list[dict]) -> list[dict]:
     return sorted(notes, key=day, reverse=True)
 
 
-def notes_block(root: Path) -> str:
+def quiet_notes(root: Path, notes: list[dict]) -> list[str]:
+    """Notes that may not matter any more: kept long ago, and nothing has happened where they apply."""
+    today, found = kept.dt.date.today(), []
+    for note in notes:
+        day = kept.parse_date(note.get("said_on", ""))
+        age = (today - day).days if day else 0
+        if age < QUIET_DAYS or len(found) >= 5:
+            continue
+        spots = [kept.anchor(p) for p in kept.places(note) if kept.anchor(p)]
+        if spots:
+            if not git_lines(root, "rev-parse", "--git-dir") or git_lines(root, "log", "-1", f"--since={QUIET_DAYS}.days", "--pretty=%h", "--", *spots):
+                continue
+            found.append(f"- {kept.describe(note, short=True)} – kept {note['said_on']}; nothing was committed there in the last {QUIET_DAYS} days")
+        elif age >= 2 * QUIET_DAYS:
+            found.append(f"- {kept.describe(note, short=True)} – kept {note['said_on']}, more than {2 * QUIET_DAYS} days ago")
+    return found
+
+
+def notes_block(root: Path, source: str = "") -> str:
+    """What needs attention at the start. The rules themselves are not repeated here: Claude Code loads them."""
     notes = kept.active_notes(root)
     damaged = kept.unreadable(root)
-    head, tail = [], []
+    lines = []
     due = [n for n in notes if kept.is_due(n)]
     stale = [(n, kept.stale_reasons(root, n)) for n in notes if n not in due]
     stale = [(n, why) for n, why in stale if why]
     fine = [n for n in notes if n not in due and all(n is not s for s, _ in stale)]
-    everywhere = newest_first([n for n in fine if not kept.is_scoped(n)])
-    scoped = [n for n in fine if kept.is_scoped(n)]
+    native = [n for n in notes if kept.home(root, n) == kept.rules_folder(root)]
+    moments = [n for n in fine if kept.home(root, n) != kept.rules_folder(root)]
 
-    if damaged:
-        tail.append(
-            "\n## Some note files could not be read – tell the person in one line\n- "
-            + ", ".join(damaged[:10]) + " in `.claude/kept/` (damaged or hand-edited). The other notes still apply."
+    if not notes:
+        lines.append("Project memory: nothing is kept for this project yet.")
+    else:
+        lines.append(
+            f"## Project memory: {len(native)} kept note(s) are rule files in `.claude/rules/kept/` – part of your "
+            "instructions already (those for one folder load when you work there). Follow them quietly."
         )
-    if scoped:
-        tail.append(
-            f"\n{len(scoped)} more note(s) belong to one place or one moment. They are shown to you when you get "
-            "there; do not bring them up anywhere else."
+    if moments:
+        lines.append(
+            f"{len(moments)} more note(s) belong to one moment. They are shown to you when it comes; do not bring "
+            "them up anywhere else."
+        )
+    if source == "compact":
+        today = kept.show_date(kept.dt.date.today())
+        new = [n for n in native if n["said_on"] == today and n not in due]
+        if new:
+            lines.append("\n## Kept today – these may not be in your loaded instructions yet")
+            lines += fitted(newest_first(new), 3000)
+    if damaged:
+        lines.append(
+            "\n## Some note files could not be read – tell the person in one line\n- "
+            + ", ".join(damaged[:10]) + " (damaged or hand-edited). The other notes still apply."
         )
     if due:
-        tail.append("\n## End date passed – propose ending these, in one line, before relying on them")
-        tail += ["- " + kept.describe(n, short=True) + f" – until {n['ends_on']}" for n in due[:10]]
+        lines.append("\n## End date passed – propose ending these, in one line, before relying on them")
+        lines += ["- " + kept.describe(n, short=True) + f" – until {n['ends_on']}" for n in due[:10]]
     if stale:
-        tail.append("\n## The code moved – these notes name something that is gone; propose correcting or ending them")
-        tail += [f"- {kept.describe(n, short=True)}  << not there any more: {', '.join(why)}" for n, why in stale[:10]]
+        lines.append("\n## The code moved – these notes name something that is gone; propose correcting or ending them")
+        lines += [f"- {kept.describe(n, short=True)}  << not there any more: {', '.join(why)}" for n, why in stale[:10]]
     waiting = [n for n in notes if n["ends_when"] and n not in due]
     if waiting:
         facts = what_happened(root)
         if facts:
-            tail.append(
+            lines.append(
                 "\n## Has what these notes wait for happened? Check against the latest commits and tags before "
                 "relying on a note with an 'until'; if it has, propose ending the note in one line"
             )
-            tail += ["- waiting: " + kept.describe(n, short=True) + f" – until: {n['ends_when']}" for n in waiting[:10]]
-            tail += facts
+            lines += ["- waiting: " + kept.describe(n, short=True) + f" – until: {n['ends_when']}" for n in waiting[:10]]
+            lines += facts
+    quiet = quiet_notes(root, fine)
+    if quiet:
+        lines.append(
+            "\n## May no longer matter – when it fits the conversation, ask the person in one line whether each "
+            "still holds, and end the ones that do not"
+        )
+        lines += quiet
     findings = instruction_findings(root)
     if findings:
-        tail.append("\n## Instruction files need a tidy – propose the fix in one line, replace rather than add")
-        tail += [f"- {f}" for f in findings]
-
-    head.append("## What is kept for this project (KEPT is the command from the project memory instructions)")
-    room = BUDGET - len("\n".join(head + tail))
-    if not notes:
-        head = ["Nothing is kept for this project yet."] if not tail else ["## Project memory"]
-    elif everywhere:
-        head += fitted(everywhere, max(room, 600))
-    else:
-        head.append("- (nothing that applies everywhere)")
-    return "\n".join(head + tail)
+        lines.append("\n## Instruction files need a tidy – propose the fix in one line, replace rather than add")
+        lines += [f"- {f}" for f in findings]
+    return "\n".join(lines)
 
 
 def for_helper(root: Path) -> str:
@@ -442,11 +477,15 @@ def inner_commands(cmd: str, depth: int = 0) -> list[str]:
     return found
 
 
+WHOLE_FOLDERS = (".claude", ".claude/rules")  # removing these removes the notes with them
+
+
 def touches_notes(rel: str | None) -> bool:
     if rel is None:
         return False
     rel = kept.fold(rel)
-    return rel == ".claude/kept" or rel.startswith(".claude/kept/") or rel == ".claude"
+    inside = any(rel == folder or rel.startswith(folder + "/") for folder in (".claude/kept", ".claude/rules/kept"))
+    return inside or rel in WHOLE_FOLDERS
 
 
 def spoken(cmd: str) -> str:
@@ -521,7 +560,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
         return
 
     notes = [n for n in kept.active_notes(root) if not kept.is_due(n)]
-    broken, relevant, guards_notes, warning = [], [], False, ""
+    broken, relevant, loaded, guards_notes, warning = [], [], [], False, ""
     if tool == "Bash":
         said = spoken(cmd)
         writes, mentions = read_command(root, cmd)
@@ -546,14 +585,19 @@ def on_pre_tool(root: Path, data: dict) -> None:
                 relevant.append(note)
     else:
         rel = kept.relative(root, str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or ""))
-        guards_notes = tool in WRITE_TOOLS and touches_notes(rel) and rel != ".claude"
+        guards_notes = tool in WRITE_TOOLS and touches_notes(rel) and kept.fold(rel or "") not in WHOLE_FOLDERS
         for note in notes:
             if kept.covers(note, rel):
-                (broken if note.get("no_edit") and tool in WRITE_TOOLS else relevant).append(note)
+                if note.get("no_edit") and tool in WRITE_TOOLS:
+                    broken.append(note)
+                elif tool == "Read":
+                    loaded.append(note)  # Claude Code gives Claude this rule file itself when the file is read
+                else:
+                    relevant.append(note)
 
     if guards_notes:
         stop(
-            "Stopped by project memory. The notes in `.claude/kept/` are not changed or removed by hand. "
+            "Stopped by project memory. The notes in `.claude/rules/kept/` and `.claude/kept/` are not changed or removed by hand. "
             "Use the KEPT command (end, block, add --replaces). If the person wants the notes gone, tell them "
             "which folder to delete themselves."
         )
@@ -584,6 +628,9 @@ def on_pre_tool(root: Path, data: dict) -> None:
     shown = set(state.get("shown", []))
     fresh = [n for n in relevant if n["id"] not in shown]
     if not fresh:
+        if any(n["id"] not in shown for n in loaded):
+            state["shown"] = sorted(shown | {n["id"] for n in loaded})
+            save_state(session, state)
         say("PreToolUse", warning)
         return
     text = "\n".join(fitted(fresh, 6000))
@@ -597,7 +644,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
         )
     else:
         say("PreToolUse", "Project memory – notes for this place or moment:\n" + text + ("\n\n" + warning if warning else ""))
-    state["shown"] = sorted(shown | {n["id"] for n in fresh})
+    state["shown"] = sorted(shown | {n["id"] for n in fresh + loaded})
     save_state(session, state)
 
 
@@ -677,7 +724,7 @@ def run(mode: str, root: Path, data: dict) -> None:
         save_state(str(data.get("session_id", "")), {})
         say("SessionStart", protocol(root))
     elif mode == "session-notes":
-        say("SessionStart", notes_block(root))
+        say("SessionStart", notes_block(root, str(data.get("source", ""))))
     elif mode == "prompt":
         on_prompt(root, data)
     elif mode == "pre-tool":
@@ -707,7 +754,7 @@ def main() -> int:
         if mode in EVENTS and mode not in ("post-tool", "tool-failed"):
             say(EVENTS[mode], (
                 f"Project memory (never-say-it-twice) hit a problem and could not do its part here "
-                f"({type(problem).__name__}). The notes in `.claude/kept/` may not have been checked or shown. "
+                f"({type(problem).__name__}). What is kept in `.claude/rules/kept/` still applies; blocks and reminders may not have run. "
                 "Tell the person in one line."
             ))
     return 0
