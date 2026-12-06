@@ -649,13 +649,21 @@ class StartOfSession(Project):
     def test_the_command_given_to_claude_names_the_project(self):
         self.assertIn(f"--project {self.root}", self.hook("session-start")["additionalContext"])
 
-    def test_a_note_past_its_date_is_pointed_out(self):
+    def test_a_note_past_its_date_ends_by_itself(self):
         self.add("Freeze the api", "--where", "src/api/**", "--no-edit", "--ends-on", "31 Dec 2099")
-        note = kept.active_notes(self.root)[0]
+        self.add("Freeze the ui", "--where", "src/ui/**", "--ends-when", "the redesign is merged")
+        note = next(n for n in kept.active_notes(self.root) if "api" in n["text"])
         note["ends_on"] = "1 Dec 2020"
         kept.save_note(self.root, note)
-        self.assertIn("End date passed", self.hook("session-notes")["additionalContext"])
-        self.assertFalse(self.stopped(self.edit("src/api/index.js")))
+        self.assertFalse(self.stopped(self.edit("src/api/index.js")))  # over already, before any session start
+        start = self.hook("session-notes")["additionalContext"]
+        self.assertIn("Ended by themselves", start)
+        self.assertIn("freeze-api", start)
+        self.assertEqual([n["id"] for n in kept.active_notes(self.root)], ["freeze-ui"])  # "until X" still waits for a yes
+        ended = (self.root / ".claude/kept/ended/freeze-api.md").read_text(encoding="utf-8")
+        self.assertIn("its end date, 1 Dec 2020, passed", ended)
+        self.assertNotIn("freeze-api", (self.root / ".claude/rules/kept/_places.md").read_text(encoding="utf-8"))
+        self.assertNotIn("Ended by themselves", self.hook("session-notes")["additionalContext"])
 
     def test_a_note_naming_a_file_that_is_gone_is_pointed_out(self):
         self.add("Payment handlers live in src/pay/handlers.js")

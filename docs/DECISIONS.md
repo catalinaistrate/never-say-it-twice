@@ -20,6 +20,8 @@ Built on 6 Dec 2026 under that direction (how to build it was Claude's choice; t
 - A note older than 60 days in a place with no commits since is asked about ("may no longer matter"); nothing is ended without a yes.
 - Left for after 9 Dec 2026: replaying a corrected moment with and without a rule; backing a rule with a test or lint check.
 
+- **A rule with an end date ends by itself when the date has passed** (owner, 6 Dec 2026). Claude says in one line that it ended. A rule that waits for something to happen ("until the redesign is merged") still ends only after a yes.
+
 ## 4 Dec 2026
 
 - **Author and licence.** The plugin carries the owner's full name as author and the MIT licence – her choice, for this repo.

@@ -117,7 +117,7 @@ Using the notes:
 - Follow them quietly. Do not list or recite the rules unless the person asks what is kept; mention a note only when it changes what you do or answer.
 - A note that forbids something also forbids recommending it: when asked how to do the thing, give the way the notes allow.
 - Before you act: if a request goes against a note, say so in one line and ask, instead of following or ignoring it silently.
-- When a note's end has come (its date passed, what it waited for has happened, or the thing it names is gone), propose ending or correcting it in one line, and do it when the person agrees.
+- A note with an end date ends by itself when the date has passed. When what a note waited for has happened, or the thing it names is gone, propose ending or correcting it in one line, and do it when the person agrees.
 - When a written rule has been broken a second time – you notice it, or the person says so – do not write another reminder. Make it impossible: `KEPT block <id> --command "<regex matching the forbidden command>"` or `--no-edit`. If the rule is only in CLAUDE.md, keep it as a note first, then block it. A block stops exactly what the person said, never more: do not widen the pattern of a block that exists unless they ask for it.
 - When something stops you with "Stopped by project memory", do not look for another way to do the same thing.
 
@@ -261,7 +261,23 @@ def notes_block(root: Path, source: str = "") -> str:
     notes = kept.active_notes(root)
     damaged = kept.unreadable(root)
     lines = []
-    due = [n for n in notes if kept.is_due(n)]
+    due, over = [], []
+    for note in notes:
+        if not kept.is_due(note):
+            continue
+        # The person gave this note a date themselves, so when the date has passed it ends without asking.
+        try:
+            passed = note["ends_on"]
+            note.update(status="ended", ended_on=kept.show_date(kept.dt.date.today()),
+                        ended_because=f"its end date, {passed}, passed", allow_once="")
+            kept.save_note(root, note)
+            over.append(note)
+        except OSError:
+            note["status"] = "active"
+            due.append(note)
+    if over:
+        kept.write_index(root)
+        notes = [n for n in notes if n not in over]
     stale = [(n, kept.stale_reasons(root, n)) for n in notes if n not in due]
     stale = [(n, why) for n, why in stale if why]
     fine = [n for n in notes if n not in due and all(n is not s for s, _ in stale)]
@@ -286,13 +302,19 @@ def notes_block(root: Path, source: str = "") -> str:
         if new:
             lines.append("\n## Kept today – these may not be in your loaded instructions yet")
             lines += fitted(newest_first(new), 3000)
+    if over:
+        lines.append(
+            "\n## Ended by themselves, because the date they were given has passed – they no longer apply, even "
+            "if still in your loaded instructions. Tell the person in one line"
+        )
+        lines += ["- " + kept.describe(n, short=True) + f" – was until {n['ends_on']}" for n in over[:10]]
     if damaged:
         lines.append(
             "\n## Some note files could not be read – tell the person in one line\n- "
             + ", ".join(damaged[:10]) + " (damaged or hand-edited). The other notes still apply."
         )
     if due:
-        lines.append("\n## End date passed – propose ending these, in one line, before relying on them")
+        lines.append("\n## End date passed, but the note could not be moved – tell the person; do not rely on these")
         lines += ["- " + kept.describe(n, short=True) + f" – until {n['ends_on']}" for n in due[:10]]
     if stale:
         lines.append("\n## The code moved – these notes name something that is gone; propose correcting or ending them")

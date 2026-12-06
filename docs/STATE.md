@@ -19,7 +19,6 @@ Known limits:
 - Blocking of file edits is firm. Blocking of shell commands is a guard rail: direct and wrapped commands are read, but a change made through another program is not seen.
 - The secret filter knows common shapes and the project's own `.env` values; it cannot know every secret.
 - Keeping a note still depends on Claude noticing that something was decided; the plugin reminds it on every message.
-- A rule with an end date that has passed stays loaded (its file says until when) until someone agrees to end it.
 - Two sessions changing the same note at the same moment can undo each other.
 - Not tried: Linux, Windows, a real long session with a summary since the redesign.
 
@@ -36,4 +35,4 @@ Known limits:
 
 ## Open
 
-- Whether a rule whose end date has passed should end by itself, without asking.
+- None right now.
