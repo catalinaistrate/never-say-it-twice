@@ -2,6 +2,11 @@
 
 Newest first. Each line: what was decided, when, and why.
 
+## 6 Dec 2026
+
+- **Direction: useful for the owner, and in line with the thinking behind the challenge as its design shows it.** Where the two meet, follow the challenge's design: rules live in Claude Code's own instruction files (so they still work when the plugin is off or missing), each kept rule says why, where it came from and where it applies, instructions stay short with no duplicates, and a rule that keeps being broken is blocked. The plugin keeps what Claude Code cannot do by itself: noticing and keeping, ending, blocking, lessons, rules for a moment.
+- **Why this was not the design from the start:** on 4 Dec 2026 the choice to keep rules in the plugin's own folder was made without showing the owner the other option. Lesson: when a design has a real alternative, put both in front of the owner before building.
+
 ## 4 Dec 2026
 
 - **Author and licence.** The plugin carries the owner's full name as author and the MIT licence – her choice, for this repo.
