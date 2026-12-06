@@ -50,6 +50,7 @@ You need Claude Code, git, and Python 3.9 or newer as `python3` (macOS and Linux
 | Where | What |
 |---|---|
 | `<project>/.claude/rules/kept/*.md` | The notes that apply now, one small readable file each. These are ordinary Claude Code rule files. Meant to be committed with the project, so the whole team gets them – with or without the plugin. |
+| `<project>/.claude/rules/kept/_places.md` | A short list of the folders that have rules of their own, written by the plugin. Claude Code loads a folder rule only when Claude opens a file there with its Read tool; the list makes sure Claude also knows when it works through the shell. |
 | `<project>/.claude/kept/moments/*.md` | Notes for one moment, which the plugin brings up. |
 | `<project>/.claude/kept/ended/*.md` | Notes that no longer apply, with the date and the reason. Claude does not read them; `list --all` shows them. |
 | `<project>/.claude/kept/config.json` | Only if you change how names are written (first name by default; full name or none on request). |
@@ -67,18 +68,18 @@ paths:
 
 Do not touch the pricing page until the redesign is merged.
 
+- Until: the redesign is merged (after that it no longer applies)
 - Why: the page is being rewritten
 - Applies: only in src/pages/pricing/**
 - Came from: Dana, 4 Dec 2026 – said in a Claude Code session – in their words: "hands off pricing till the redesign lands"
-- Until: the redesign is merged
 - Enforced by the never-say-it-twice plugin: changes to files in this place are stopped
 
 <!-- kept {"id": "not-touch-pricing-page-until-redesign-merged", …} -->
 ```
 
-The top (`paths:`) is Claude Code's own way of saying where a rule applies. The last line is hidden from Claude by Claude Code and is what the plugin reads; the words above it are written from it. So notes are changed through the plugin's command (`end`, `block`, `add --replaces`), not by hand; Claude is stopped from editing or deleting the folders.
+The top (`paths:`) is Claude Code's own way of saying where a rule applies. The last line is not shown to Claude by Claude Code (tried on 6 Dec 2026; the documentation promises this for `CLAUDE.md` only) and is what the plugin reads; the words above it are written from it. So notes are changed through the plugin's command (`end`, `block`, `add --replaces`), not by hand; Claude is stopped from editing or deleting the folders.
 
-**Without the plugin** the rule files still load and say why, where and from whom. What is lost: nothing new is kept, nothing is ended or flagged, moment notes stay silent, and "enforced" rules are followed but no longer stopped.
+**Without the plugin** the rule files still load and say why, where and from whom. Tried in real sessions with the plugin left out: a rule for the whole project held every time; a rule for one folder holds when Claude opens a file there with its Read tool or looks at the list of places first. What is lost: nothing new is kept, nothing is ended or flagged, moment notes stay silent, and "enforced" rules are followed but no longer stopped.
 
 ## Secrets
 
@@ -104,6 +105,8 @@ So a block reliably stops Claude from doing the thing by habit or by accident, w
 - Whether "until the redesign is merged" has happened is judged by Claude from the latest commits and tags.
 - A rule kept in the middle of a session is loaded by Claude Code from the next session on; in the session where it was kept, Claude knows it because it just wrote it.
 - Rules for the whole project are all loaded at the start by Claude Code, so many of them cost room. Give a rule a place or a moment when it has one, and end what no longer holds.
+- A place written with wildcards in the middle, square brackets or capitals may be read slightly differently by Claude Code than by the plugin; for those the plugin shows the note itself as well.
+- A rule file you write yourself in `.claude/rules/kept/` is left alone and not managed by the plugin.
 - "May no longer matter" is a plain guess from dates and commits; Claude asks you before anything is ended.
 - Tried on macOS. Not tried on Linux or Windows.
 
@@ -127,7 +130,7 @@ solution/                 the plugin
   scripts/hook.py         what Claude is told, and when; what is stopped
   hooks/hooks.json        which moments the plugin listens to
   skills/remembered/      "what do you remember?"
-tests/test_plugin.py      80 automatic tests, standard library only
+tests/test_plugin.py      91 automatic tests, standard library only
 rig/run.py                plays twelve staged situations in real sessions, three tries each, and scores them
 .claude/agents/           the two reviewer agents used while building (the breaker, the craftsman)
 docs/DECISIONS.md         what was decided while building, and why

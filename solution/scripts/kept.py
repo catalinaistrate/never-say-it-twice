@@ -51,7 +51,7 @@ HEADINGS = {"rule": "Rule", "decision": "Decision", "rejected": "Rejected – do
 SOURCES = {"lesson": "worked out in a Claude Code session, after something failed"}
 DEFAULT_SOURCE = "said in a Claude Code session"
 # The hidden line at the end of every note file: the note as the plugin reads it.
-RECORD = re.compile(r"<!-- kept (\{.*\}) -->\s*$", re.S)
+RECORD = re.compile(r"^<!-- kept (\{[^\n]*\}) -->[ \t]*\n?\Z", re.M)
 NAME_STYLES = ("first", "full", "none")
 ALLOW_ONCE_MINUTES = 30
 # File systems that treat Pricing and pricing as the same folder.
@@ -304,7 +304,8 @@ def read_note(path: Path) -> dict | None:
         if not isinstance(data, dict):
             return None
         for field in note:
-            note[field] = one_line(str(data.get(field) or ""))
+            value = str(data.get(field) or "")
+            note[field] = value.strip() if field == "watch_command" else one_line(value)
     elif raw.startswith("---\n"):  # a note written before 6 Dec 2026: fields at the top, text below
         head, _, body = raw[4:].partition("\n---\n")
         for line in head.splitlines():
@@ -329,8 +330,9 @@ def native_paths(note: dict) -> list[str]:
     """A note's places, written the way Claude Code's rule files want them (`paths:`)."""
     found = []
     for place in places(note):
-        place = place.strip().lstrip("./") or place.strip()
+        place = re.sub(r"^(\./)+", "", place.strip()).lstrip("/")
         wild = bool(re.search(r"[*?]", place))
+        place = place.replace("[", "\\[")  # a folder like app/[id] is meant as written, not as a pattern
         if wild and "/" not in place:
             found.append("**/" + place)  # *.sql: that kind of file, in any folder
         elif wild:
@@ -338,6 +340,16 @@ def native_paths(note: dict) -> list[str]:
         else:
             found += [place.rstrip("/"), place.rstrip("/") + "/**"]  # the file itself, or all of the folder
     return list(dict.fromkeys(found))
+
+
+def loads_by_itself(note: dict) -> bool:
+    """True when it is safe to count on Claude Code bringing this place rule in when a file there is read.
+
+    Only for plainly written places (a folder, a file, folder/**). For anything fancier the plugin's own
+    reading of the place and Claude Code's may differ, so the plugin shows the note itself.
+    """
+    return bool(places(note)) and all(
+        not re.search(r"[*?\[\]{}]", re.sub(r"/\*\*$", "", p)) and p == p.lower() for p in places(note))
 
 
 def came_from(note: dict) -> str:
@@ -365,6 +377,9 @@ def render(note: dict) -> str:
     if paths:
         lines += ["---", "paths:"] + [f"  - {json.dumps(p)}" for p in paths] + ["---"]
     lines += [f"# {HEADINGS.get(note.get('kind', ''), 'Rule')}", "", one_line(note["text"]), ""]
+    until = " / ".join(x for x in (note.get("ends_on"), note.get("ends_when")) if x)
+    if until:
+        lines.append(f"- Until: {until} (after that it no longer applies)")
     if note.get("why"):
         lines.append(f"- Why: {one_line(note['why'])}")
     where = "everywhere in this project" if not places(note) else "only in " + ", ".join(places(note))
@@ -372,16 +387,14 @@ def render(note: dict) -> str:
         where += " – when it is about: " + ", ".join(phrases(note))
     lines.append(f"- Applies: {where}")
     lines.append(f"- Came from: {came_from(note)}")
-    until = " / ".join(x for x in (note.get("ends_on"), note.get("ends_when")) if x)
-    if until:
-        lines.append(f"- Until: {until}")
     if enforced(note):
         lines.append(f"- Enforced by the never-say-it-twice plugin: {enforced(note)}")
     if note.get("replaces"):
         lines.append(f"- Replaces the earlier note: {note['replaces']}")
     if note.get("status") == "ended":
         lines.append(f"- Ended {note.get('ended_on', '')}: {note.get('ended_because', '')}".rstrip(": "))
-    record = {field: one_line(str(note[field])) for field in FIELDS + ("text", "why") if note.get(field)}
+    record = {field: (str(note[field]).strip() if field == "watch_command" else one_line(str(note[field])))
+              for field in FIELDS + ("text", "why") if note.get(field)}
     hidden = json.dumps(record, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     return "\n".join(lines) + f"\n\n<!-- kept {hidden} -->\n"
 
@@ -406,12 +419,18 @@ def save_note(root: Path, note: dict) -> Path:
         except OSError:
             pass
         raise
-    old = note.get("path")
-    if old and Path(old) != path:
-        try:
-            Path(old).unlink()
-        except OSError:
-            pass
+    # Any other file that holds this note (its old place, or a stray copy) goes, or the change did not happen.
+    others = [p for p in note_files(root) if p != path and (read_note(p) or {}).get("id") == note["id"]]
+    try:
+        for other in others:
+            other.unlink()
+    except OSError:
+        if path != note.get("path"):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
     note["path"] = path
     return path
 
@@ -436,11 +455,41 @@ def create_note(root: Path, note: dict) -> Path:
     raise OSError("could not find a free name for the note")
 
 
+INDEX = "_places.md"
+INDEX_HEAD = (
+    "# Rules for single places\n\n"
+    "Some rules of this project apply in one place only. Claude Code loads such a rule when a file there is "
+    "opened with the Read tool. Before working in one of these places in any other way (a shell command, a new "
+    "file), read its rule file first:\n\n"
+)
+
+
+def write_index(root: Path) -> None:
+    """One short, always-loaded list of the places that have rules of their own.
+
+    Claude Code brings a place rule in only when a file there is read with its Read tool. Work done
+    through the shell would miss the rule; this list makes sure Claude knows it exists, plugin or not.
+    """
+    path = rules_folder(root) / INDEX
+    try:
+        local = [n for n in active_notes(root) if places(n) and home(root, n) == rules_folder(root)]
+        if not local:
+            if path.exists():
+                path.unlink()
+            return
+        lines = [f"- `{', '.join(places(n))}` → `.claude/rules/kept/{n['id']}.md`" for n in local]
+        text = INDEX_HEAD + "\n".join(lines) + "\n"
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            path.write_text(text, encoding="utf-8")
+    except (OSError, ValueError):
+        pass  # the list is a help, never a reason to fail keeping a note
+
+
 def note_files(root: Path) -> list[Path]:
     found = []
     for folder in folders(root):
         try:
-            found += sorted(p for p in folder.glob("*.md") if p.is_file()) if folder.is_dir() else []
+            found += sorted(p for p in folder.glob("*.md") if p.is_file() and p.name != INDEX) if folder.is_dir() else []
         except OSError:
             continue
     return found
@@ -451,14 +500,44 @@ def all_notes(root: Path) -> list[dict]:
     notes = {}
     for path in note_files(root):
         note = read_note(path)
-        if note:
-            notes.setdefault(note["id"], note)
+        # The same id twice means a move was cut short: the copy that says "ended" is the later one.
+        if note and (note["id"] not in notes or note["status"] == "ended"):
+            notes[note["id"]] = note
     return sorted(notes.values(), key=lambda n: n["id"])
 
 
 def unreadable(root: Path) -> list[str]:
     """Files in the notes folders that could not be read as a note."""
-    return [p.relative_to(root).as_posix() for p in note_files(root) if read_note(p) is None]
+    found = []
+    for path in note_files(root):
+        if read_note(path) is not None:
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            raw = "<!-- kept"  # cannot be read at all: worth a word
+        ours = "<!-- kept" in raw or (raw.startswith("---\n") and re.search(r"^id:", raw.partition("\n---\n")[0], flags=re.M))
+        if ours:  # a rule file a person wrote here themselves is theirs, not a damaged note
+            found.append(path.relative_to(root).as_posix())
+    return found
+
+
+def settle(root: Path) -> None:
+    """Put every note in the folder it belongs in (notes kept before 6 Dec 2026 lived in one folder)."""
+    moved = False
+    for path in note_files(root):
+        note = read_note(path)
+        if note and path.parent != home(root, note):
+            twin = home(root, note) / path.name
+            if twin.exists():
+                continue
+            try:
+                save_note(root, note)
+                moved = True
+            except OSError:
+                pass
+    if moved:
+        write_index(root)
 
 
 def active_notes(root: Path) -> list[dict]:
@@ -486,7 +565,21 @@ def places(note: dict) -> list[str]:
     value = note.get("applies_to", "").strip()
     if not value or value == "everywhere":
         return []
-    return [p.strip() for p in value.split(",") if p.strip()]
+    found = []
+    for piece in re.split(r",(?![^{}]*\})", value):  # a comma inside {ts,tsx} does not separate two places
+        found += unbraced(piece.strip())
+    return [p for p in dict.fromkeys(found) if p]
+
+
+def unbraced(place: str) -> list[str]:
+    """src/*.{ts,tsx} written out as src/*.ts and src/*.tsx."""
+    found = re.search(r"\{([^{}]*)\}", place)
+    if not found:
+        return [place]
+    out = []
+    for choice in found.group(1).split(","):
+        out += unbraced(place[:found.start()] + choice.strip() + place[found.end():])
+    return out
 
 
 def phrases(note: dict) -> list[str]:
@@ -786,6 +879,10 @@ def find_active(root: Path, note_id: str) -> dict | None:
     return None
 
 
+def _shown(pairs: list) -> str:
+    return ", ".join(w for w, _ in pairs)
+
+
 def cmd_add(args) -> int:
     root = project_root(args.project)
 
@@ -798,7 +895,19 @@ def cmd_add(args) -> int:
     cleaned_when = [clean(w) for w in (args.when or [])]
     watch, cut4 = scrub(args.watch_command.strip(), root)
     was_cut = any([cut1, cut2, cut3, cut4, cut5, cut6] + [c for _, c in cleaned_where + cleaned_when])
-    where = [w.replace(",", " ") for w, _ in cleaned_where if w and w != "everywhere"]
+    where = []
+    for w, _ in cleaned_where:
+        w = re.sub(r",(?![^{}]*\})", " ", w)  # a comma separates places, except inside {ts,tsx}
+        if not w or w == "everywhere":
+            continue
+        if os.path.isabs(os.path.expanduser(w)) and not re.search(r"[*?{]", w):
+            w = relative(root, w) or ""
+        w = re.sub(r"^(\./)+", "", w)
+        if w in ("", ".", "/", "~") or w.startswith(("/", "~")) or ".." in w.split("/"):
+            print(f"Nothing kept: '{_shown(cleaned_where)}' is not a place inside this project. Name a folder or "
+                  "file in it, or leave --where out when it applies everywhere.")
+            return 2
+        where.append(w)
     when = [w.lower().replace(",", " ") for w, _ in cleaned_when if w]
 
     if any("\n" in w or "\r" in w for w in (args.where or []) + (args.when or [])):
@@ -1031,7 +1140,10 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
-        return args.run(args)
+        code = args.run(args)
+        if args.command in ("add", "end", "block"):
+            write_index(project_root(args.project))
+        return code
     except NoProject as problem:
         print(problem)
         return 2

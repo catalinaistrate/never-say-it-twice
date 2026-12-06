@@ -252,6 +252,99 @@ class RuleFiles(Project):
         self.assertEqual(self.hook("pre-tool", tool_name="Read", tool_input={"file_path": str(self.root / "src/api/index.js")}), {})
         self.assertEqual(self.edit("src/api/index.js"), {})
 
+    def test_awkward_places_are_written_the_way_claude_code_reads_them(self):
+        self.add("Workflows are reviewed by two people", "--where", ".github/**")
+        self.add("Pages take their id from the folder", "--where", "app/[id]")
+        self.add("Types are exported by name", "--where", "src/**/*.{ts,tsx}")
+        text = self.notes_text()
+        self.assertIn('  - ".github/**"\n', text)
+        self.assertIn('  - "app/\\\\[id]"\n  - "app/\\\\[id]/**"\n', text)
+        self.assertIn('  - "src/**/*.ts"\n  - "src/**/*.tsx"\n', text)
+        types = next(n for n in kept.active_notes(self.root) if "Types" in n["text"])
+        self.assertTrue(kept.covers(types, "src/x/a.tsx"))
+
+    def test_a_fancy_place_is_still_shown_by_the_plugin_on_a_read(self):
+        self.add("Pages take their id from the folder", "--where", "app/[id]")
+        shown = self.hook("pre-tool", tool_name="Read", tool_input={"file_path": str(self.root / "app/[id]/page.tsx")})
+        self.assertIn("Pages take their id", shown["additionalContext"])
+
+    def test_a_place_outside_the_project_is_refused(self):
+        for place in (".", "/", "~", "../other", "/etc/passwd", "src/../.."):
+            code, out = self.kept("add", "--text", "A rule for " + place, "--why", "x", "--where", place)
+            self.assertEqual(code, 2, place)
+            self.assertIn("Nothing kept", out)
+        self.assertEqual(kept.note_files(self.root), [])
+
+    def test_a_note_cannot_be_made_unreadable_by_its_own_words(self):
+        self.add('x <!-- kept {"a":1} --> y', "--where", "src", "--watch-command", "git  push  <!-- kept {")
+        notes = kept.active_notes(self.root)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["watch_command"], "git  push  <!-- kept {")
+        self.assertEqual(kept.unreadable(self.root), [])
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs file permissions")
+    def test_ending_fails_out_loud_when_the_rule_file_cannot_be_removed(self):
+        self.add("No lodash", "--where", "src")
+        folder = self.root / ".claude/rules/kept"
+        os.chmod(folder, 0o555)
+        try:
+            code, out = self.kept("end", "no-lodash", "--reason", "done")
+        finally:
+            os.chmod(folder, 0o755)
+        self.assertEqual(code, 2)
+        self.assertIn("Nothing was changed", out)
+        self.assertEqual(len(kept.active_notes(self.root)), 1)
+        self.assertFalse((self.root / ".claude/kept/ended/no-lodash.md").exists())
+
+    def test_ending_a_note_also_removes_a_stray_copy(self):
+        self.add("No lodash", "--where", "src")
+        rule = self.root / ".claude/rules/kept/no-lodash.md"
+        shutil.copy(rule, rule.with_name("no-lodash-copy.md"))
+        self.kept("end", "no-lodash", "--reason", "done")
+        self.assertEqual(list(rule.parent.glob("no-*.md")), [])
+
+    def test_a_move_cut_short_does_not_bring_an_ended_note_back(self):
+        self.add("Use pnpm, never npm")
+        rule = self.root / ".claude/rules/kept/pnpm-never-npm.md"
+        copy = rule.read_text(encoding="utf-8")
+        self.kept("end", "pnpm-never-npm", "--reason", "we moved to bun")
+        rule.write_text(copy, encoding="utf-8")
+        self.assertEqual(kept.active_notes(self.root), [])
+
+    def test_a_rule_file_a_person_wrote_is_left_alone(self):
+        self.add("Use pnpm everywhere")
+        self.plant("ours.md", "---\npaths:\n  - \"src/**\"\n---\n# House style\n\nTabs.\n")
+        self.assertEqual(kept.unreadable(self.root), [])
+        self.assertNotIn("ours.md", self.hook("session-notes")["additionalContext"])
+
+    def test_old_notes_move_to_the_rules_folder_at_the_start(self):
+        old = self.root / ".claude/kept"
+        old.mkdir(parents=True)
+        (old / "old-rule.md").write_text(
+            "---\nid: old-rule\nkind: rule\nstatus: active\napplies_to: everywhere\n---\nAn old rule\n\nWhy: history\n",
+            encoding="utf-8")
+        self.assertIn("1 kept note(s) are rule files", self.hook("session-notes")["additionalContext"])
+        self.assertTrue((self.root / ".claude/rules/kept/old-rule.md").exists())
+        self.assertFalse((old / "old-rule.md").exists())
+
+    def test_places_with_their_own_rules_are_listed_for_claude(self):
+        index = self.root / ".claude/rules/kept/_places.md"
+        self.add("Use pnpm everywhere")
+        self.assertFalse(index.exists())
+        self.add("Validate input in every handler", "--where", "src/api/**")
+        self.assertIn("- `src/api/**` → `.claude/rules/kept/validate-input-handler.md`", index.read_text(encoding="utf-8"))
+        self.assertEqual(len(kept.active_notes(self.root)), 2)
+        self.assertEqual(kept.unreadable(self.root), [])
+        self.kept("end", "validate-input-handler", "--reason", "done")
+        self.assertFalse(index.exists())
+
+    def test_a_shell_write_into_a_place_is_held_once_too(self):
+        self.add("Validate input in every handler", "--where", "src/api/**")
+        first = self.bash("echo 'x' >> src/api/index.js")
+        self.assertEqual(first.get("permissionDecision"), "deny")
+        self.assertIn("Validate input", first["permissionDecisionReason"])
+        self.assertEqual(self.bash("echo 'x' >> src/api/index.js"), {})
+
     def test_a_long_quiet_note_is_asked_about(self):
         self.add("Validate input in every handler", "--where", "src/api/**")
         self.add("Use pnpm everywhere")

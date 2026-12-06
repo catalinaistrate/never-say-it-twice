@@ -257,6 +257,7 @@ def quiet_notes(root: Path, notes: list[dict]) -> list[str]:
 
 def notes_block(root: Path, source: str = "") -> str:
     """What needs attention at the start. The rules themselves are not repeated here: Claude Code loads them."""
+    kept.settle(root)
     notes = kept.active_notes(root)
     damaged = kept.unreadable(root)
     lines = []
@@ -264,7 +265,7 @@ def notes_block(root: Path, source: str = "") -> str:
     stale = [(n, kept.stale_reasons(root, n)) for n in notes if n not in due]
     stale = [(n, why) for n, why in stale if why]
     fine = [n for n in notes if n not in due and all(n is not s for s, _ in stale)]
-    native = [n for n in notes if kept.home(root, n) == kept.rules_folder(root)]
+    native = [n for n in notes if kept.home(root, n) == kept.rules_folder(root) and n not in due]
     moments = [n for n in fine if kept.home(root, n) != kept.rules_folder(root)]
 
     if not notes:
@@ -560,7 +561,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
         return
 
     notes = [n for n in kept.active_notes(root) if not kept.is_due(n)]
-    broken, relevant, loaded, guards_notes, warning = [], [], [], False, ""
+    broken, relevant, loaded, guards_notes, warning, shell_writes_here = [], [], [], False, "", False
     if tool == "Bash":
         said = spoken(cmd)
         writes, mentions = read_command(root, cmd)
@@ -583,6 +584,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
                 broken.append(note)
             elif kept.is_scoped(note) and (kept.mentioned_in(note, said) or any(kept.covers(note, m) for m in mentions)):
                 relevant.append(note)
+                shell_writes_here = shell_writes_here or any(kept.covers(note, w) for w in writes)
     else:
         rel = kept.relative(root, str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or ""))
         guards_notes = tool in WRITE_TOOLS and touches_notes(rel) and kept.fold(rel or "") not in WHOLE_FOLDERS
@@ -590,7 +592,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
             if kept.covers(note, rel):
                 if note.get("no_edit") and tool in WRITE_TOOLS:
                     broken.append(note)
-                elif tool == "Read":
+                elif tool == "Read" and kept.loads_by_itself(note):
                     loaded.append(note)  # Claude Code gives Claude this rule file itself when the file is read
                 else:
                     relevant.append(note)
@@ -635,7 +637,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
         return
     text = "\n".join(fitted(fresh, 6000))
     lesson_for_command = tool == "Bash" and any(n["kind"] == "lesson" for n in fresh)
-    if tool in WRITE_TOOLS or lesson_for_command:
+    if tool in WRITE_TOOLS or lesson_for_command or shell_writes_here:
         # Held back one time, so the note is read before the change is made, not after.
         stop(
             "Project memory – read this before going on. Notes for this place or moment:\n" + text +
