@@ -22,6 +22,13 @@ Built on 6 Dec 2026 under that direction (how to build it was Claude's choice; t
 
 - **A rule with an end date ends by itself when the date has passed** (owner, 6 Dec 2026). Claude says in one line that it ended. A rule that waits for something to happen ("until the redesign is merged") still ends only after a yes.
 
+- **Try to win after all** (owner, 6 Dec 2026: "how can mine win?", then yes to two tests). A helper who had read only the challenge brief wrote 20 situations (`rig/unseen-situations.json`); a second helper played a developer for three days in a public library. What they showed was fixed the same day.
+- **Changed by Claude after the blind test, for the owner to confirm:** a rule that waits for something ("until v2.0.0 is tagged", "until the redesign is merged") now also ends without asking when the wait is plainly over – by itself when the tag it names exists, by Claude when the latest commits clearly show it – and Claude says so in one line. It still asks when it is not clear. Earlier the same day the owner had agreed that such rules keep asking; the blind test lost every try of that situation because nobody is there to answer. To go back: one sentence in `hook.py` (`protocol`) and the tag check in `end_what_is_over`.
+- A rule that is a line in `CLAUDE.md` is changed in that line, not moved into a note: the rule exists once, where it already lived.
+- A command is stopped by pattern only for something that must never run, and only when asked or after a break – never for "only when I ask".
+- A cause found while tracking down a reported problem is kept as a lesson, also when no command failed.
+- A command that is "the moment" of a moment rule (a commit, for "before committing") is held once per session so the rule is read first, and gets a one-line reminder every later time.
+
 ## 4 Dec 2026
 
 - **Author and licence.** The plugin carries the owner's full name as author and the MIT licence – her choice, for this repo.

@@ -549,6 +549,22 @@ def is_due(note: dict, today: dt.date | None = None) -> bool:
     return bool(day and day < (today or dt.date.today()))
 
 
+def tag_it_waited_for(note: dict, tags: list[str]) -> str:
+    """The git tag a note was waiting for, when its 'until' names a tag that now exists ('' otherwise).
+
+    "Until v2.0.0 is tagged" and a tag v2.0.0: nothing to judge, the wait is over.
+    """
+    until = note.get("ends_when", "")
+    if not until:
+        return ""
+    for tag in tags:
+        bare = tag.lstrip("vV")
+        names = [tag] + ([bare] if re.search(r"\d", bare) and len(bare) >= 3 else [])
+        if any(re.search(r"(?<![\w.-])v?" + re.escape(name) + r"(?![\w-]|\.\d)", until, flags=re.I) for name in names):
+            return tag
+    return ""
+
+
 def allow_is_open(note: dict, now: dt.datetime | None = None) -> bool:
     """A one-time permission counts only for a short while after the person gave it."""
     try:
@@ -584,7 +600,7 @@ def unbraced(place: str) -> list[str]:
 
 def phrases(note: dict) -> list[str]:
     """The moments a note is for: words that, when they come up, bring the note up."""
-    return [p.strip().lower() for p in note.get("applies_when", "").split(",") if p.strip()]
+    return [p.strip().lower() for p in re.split(r"[,|]", note.get("applies_when", "")) if p.strip()]
 
 
 def is_scoped(note: dict) -> bool:
@@ -814,7 +830,10 @@ def related(root: Path, new: dict, notes: list[dict]) -> list[str]:
     for name, number, line in instruction_lines(root):
         shared = len(words & key_words(line))
         if shared >= 2 or (shared == 1 and len(words) <= 3):
-            hits.append((shared, f"{name} line {number}: {one_line(line)[:160]}"))
+            hits.append((shared, f"{name} line {number}: {one_line(line)[:160]}  << if what you just kept replaces "
+                                 f"this line: rewrite the line in {name} to say the new rule, and end the note you "
+                                 "just kept (reason: \"written in " + name + "\"), so the rule exists once, where it "
+                                 "already lived"))
     hits.sort(key=lambda pair: -pair[0])
     return lines + [text for _, text in hits[:4]]
 
@@ -916,6 +935,12 @@ def cmd_add(args) -> int:
     if not text:
         print("Nothing kept: the text is empty.")
         return 2
+    long_moments = [w for w in re.split(r"[,|]", ",".join(when)) if len(w.split()) > 4]
+    if long_moments:
+        print(f"Nothing kept: --when \"{long_moments[0].strip()}\" is too long to ever come up as written. Give each "
+              "moment as its own short --when of one to three words (--when \"git commit\" --when \"deploy\"), "
+              "or leave --when out when this should always be known.")
+        return 2
     if not why and args.kind != "lesson":
         print("Nothing kept: say why. Ask the person if the reason was not given, or pass --why \"not said\".")
         return 2
@@ -988,7 +1013,7 @@ def cmd_add(args) -> int:
     reason = "" if not why or why.lower() == "not said" else f" – because {why}"
     print(
         "\nNow say this one line to the person, as it is, and nothing more about the note:\n"
-        f"Kept: {text} – {place}{reason}."
+        f"Kept: {text} – {place}{reason}." + (f" (Replaces: {replaced['text']})" if replaced else "")
     )
     return 0
 

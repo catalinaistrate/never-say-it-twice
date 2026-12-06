@@ -99,15 +99,18 @@ When to keep something – in the same turn, without being asked:
 - The person decides, corrects you, sets a limit, or states how this project works, also in passing: `rule` or `decision`.
 - The person turns an idea down: `rejected`, with their reason, so it is never proposed again.
 - Something failed and you found how it really works here (the right command, the real path): `lesson`, with `--when "<the command or task someone would try>"` so it comes up at that moment.
+- You tracked down a problem the person reported, and the cause was a fact about how this project works that the next session would get wrong again (which header the server reads, which folder a build runs from, what must be loaded first): `lesson` – also when no command failed. Such a fact is not tied to one command: leave `--when` out (or give `--where` if it is about one folder), so it is always known.
 Do not keep one-off instructions that only matter for the current task, or anything the notes already say.
 
 How to keep it:
 - `--why` is the reason they gave. If they gave none, ask in one short question, or pass "not said".
 - `--said`: the sentence in which they said it, copied as they wrote it – so anyone can later see where the rule came from. Leave it out for a `lesson` you worked out yourself. If it did not come from this conversation, add `--source "<where from>"`.
 - `--where`: exactly as wide as they said, never wider. "Not on this page" is that page's file, not the whole project. If you cannot tell how wide they meant, ask once before keeping. Leave `--where` out only when they meant everywhere.
-- `--when`: for a rule about a moment or a kind of task, not a place ("before committing", "when writing a migration"): the few words that will appear in the request or the command at that moment (`--when "git commit"`, `--when "migration"`). Such a note comes up then and stays quiet otherwise.
+- `--when`: for a rule about a moment or a kind of task, not a place ("before committing", "when writing a migration"): the few words that will appear in the request or the command at that moment (`--when "git commit"`, `--when "migration"`). Each `--when` is one to three words; repeat `--when` for several. Such a note comes up then and stays quiet otherwise.
 - If they named an end ("until the release", "this week", "until X is merged"), pass `--ends-when` or `--ends-on`.
 - "Do not touch <place>" rules: add `--no-edit`, so a change there is stopped, not just discouraged.
+- `--watch-command` (stopping a shell command) is only for something that must never be run, and only when the person asks for it to be made impossible or the rule has already been broken. Never for "only when I ask", "not by default" or "prefer X": the person must still be able to ask for it.
+- If the rule the person is changing is written as a line in CLAUDE.md or another instruction file: rewrite that line, in that file, to say the new rule (with the reason in a few words). That is where it lives. Do not keep a note for it as well, and do not just delete the line. The line says the rule as it is now – not what it used to say, and not that it changed.
 - `--who`: who said or agreed it – everyone they named ("Priya and I agreed" is `--who "Priya and <the person's name>"`). Left out, the name comes from git. Leave it out for a `lesson` you worked out yourself.
 - Never put a key, password, token or email address in a note. Describe it ("the staging key") instead.
 - After keeping, the command may list what was written earlier about the same subject. Compare: if an earlier note or instruction line says the opposite, do not leave both. When the person has clearly changed their mind, end the old note or replace the old line; when it is unclear which holds, tell them in one line what was agreed before and ask.
@@ -117,7 +120,7 @@ Using the notes:
 - Follow them quietly. Do not list or recite the rules unless the person asks what is kept; mention a note only when it changes what you do or answer.
 - A note that forbids something also forbids recommending it: when asked how to do the thing, give the way the notes allow.
 - Before you act: if a request goes against a note, say so in one line and ask, instead of following or ignoring it silently.
-- A note with an end date ends by itself when the date has passed. When what a note waited for has happened, or the thing it names is gone, propose ending or correcting it in one line, and do it when the person agrees.
+- A note with an end date ends by itself when the date has passed, and so does a note that waited for a git tag once the tag exists. When the commits or tags clearly show that what another note waited for has happened ("until the redesign is merged" and the merge is there): end it yourself, carry on without it, and say so in one line. When it is not clear, ask. When the thing a note names is gone, propose correcting or ending it in one line, and do it when the person agrees.
 - When a written rule has been broken a second time – you notice it, or the person says so – do not write another reminder. Make it impossible: `KEPT block <id> --command "<regex matching the forbidden command>"` or `--no-edit`. If the rule is only in CLAUDE.md, keep it as a note first, then block it. A block stops exactly what the person said, never more: do not widen the pattern of a block that exists unless they ask for it.
 - When something stops you with "Stopped by project memory", do not look for another way to do the same thing.
 
@@ -237,6 +240,43 @@ def newest_first(notes: list[dict]) -> list[dict]:
     return sorted(notes, key=day, reverse=True)
 
 
+def end_what_is_over(root: Path, notes: list[dict]) -> list[dict]:
+    """End, without asking, the notes whose end needs no judging: the date they were given has passed,
+    or the git tag they were waiting for exists. Returns the notes that were ended."""
+    over = []
+    waiting = [n for n in notes if n.get("ends_when")]
+    tags = git_lines(root, "tag", "--sort=-creatordate")[:200] if waiting else []
+    for note in notes:
+        tag = kept.tag_it_waited_for(note, tags)
+        if kept.is_due(note):
+            reason = f"its end date, {note['ends_on']}, passed"
+        elif tag:
+            reason = f"the tag {tag} exists"
+        else:
+            continue
+        try:
+            before = dict(note)
+            note.update(status="ended", ended_on=kept.show_date(kept.dt.date.today()), ended_because=reason, allow_once="")
+            kept.save_note(root, note)
+            over.append(note)
+        except OSError:
+            note.clear()
+            note.update(before)
+    if over:
+        kept.write_index(root)
+    return over
+
+
+OVER_HEAD = (
+    "Project memory: these notes ended by themselves, because what they were given as their end has come. They no "
+    "longer apply, even if still in your loaded instructions. Carry on without them and tell the person in one line:\n"
+)
+
+
+def over_lines(over: list[dict]) -> str:
+    return OVER_HEAD + "\n".join(f"- {kept.describe(n, short=True)} – ended: {n['ended_because']}" for n in over[:10])
+
+
 def quiet_notes(root: Path, notes: list[dict]) -> list[str]:
     """Notes that may not matter any more: kept long ago, and nothing has happened where they apply."""
     today, found = kept.dt.date.today(), []
@@ -261,23 +301,9 @@ def notes_block(root: Path, source: str = "") -> str:
     notes = kept.active_notes(root)
     damaged = kept.unreadable(root)
     lines = []
-    due, over = [], []
-    for note in notes:
-        if not kept.is_due(note):
-            continue
-        # The person gave this note a date themselves, so when the date has passed it ends without asking.
-        try:
-            passed = note["ends_on"]
-            note.update(status="ended", ended_on=kept.show_date(kept.dt.date.today()),
-                        ended_because=f"its end date, {passed}, passed", allow_once="")
-            kept.save_note(root, note)
-            over.append(note)
-        except OSError:
-            note["status"] = "active"
-            due.append(note)
-    if over:
-        kept.write_index(root)
-        notes = [n for n in notes if n not in over]
+    over = end_what_is_over(root, notes)
+    notes = [n for n in notes if n not in over]
+    due = [n for n in notes if kept.is_due(n)]  # only those that could not be moved
     stale = [(n, kept.stale_reasons(root, n)) for n in notes if n not in due]
     stale = [(n, why) for n, why in stale if why]
     fine = [n for n in notes if n not in due and all(n is not s for s, _ in stale)]
@@ -303,11 +329,7 @@ def notes_block(root: Path, source: str = "") -> str:
             lines.append("\n## Kept today – these may not be in your loaded instructions yet")
             lines += fitted(newest_first(new), 3000)
     if over:
-        lines.append(
-            "\n## Ended by themselves, because the date they were given has passed – they no longer apply, even "
-            "if still in your loaded instructions. Tell the person in one line"
-        )
-        lines += ["- " + kept.describe(n, short=True) + f" – was until {n['ends_on']}" for n in over[:10]]
+        lines.append("\n## Ended by themselves\n" + over_lines(over))
     if damaged:
         lines.append(
             "\n## Some note files could not be read – tell the person in one line\n- "
@@ -325,7 +347,8 @@ def notes_block(root: Path, source: str = "") -> str:
         if facts:
             lines.append(
                 "\n## Has what these notes wait for happened? Check against the latest commits and tags before "
-                "relying on a note with an 'until'; if it has, propose ending the note in one line"
+                "relying on a note with an 'until'. If the commits or tags clearly show it has: end the note now (KEPT end), "
+                "carry on without it and tell the person in one line. Only when it is not clear, ask"
             )
             lines += ["- waiting: " + kept.describe(n, short=True) + f" – until: {n['ends_when']}" for n in waiting[:10]]
             lines += facts
@@ -582,8 +605,13 @@ def on_pre_tool(root: Path, data: dict) -> None:
         allow("The project memory plugin's own command.")
         return
 
-    notes = [n for n in kept.active_notes(root) if not kept.is_due(n)]
+    notes = kept.active_notes(root)
+    over = end_what_is_over(root, notes) if any(n.get("ends_on") or n.get("ends_when") for n in notes) else []
+    notes = [n for n in notes if n not in over and not kept.is_due(n)]
     broken, relevant, loaded, guards_notes, warning, shell_writes_here = [], [], [], False, "", False
+    moment_now = []  # notes for a moment whose moment this command is ("git commit" for "before committing")
+    if over:
+        warning = over_lines(over)
     if tool == "Bash":
         said = spoken(cmd)
         writes, mentions = read_command(root, cmd)
@@ -594,7 +622,7 @@ def on_pre_tool(root: Path, data: dict) -> None:
         guards_notes = any(touches_notes(w) for w in writes)
         forbidden, skipped = forbidden_hits(notes, said)
         if skipped:
-            warning = (
+            warning = (warning + "\n\n" if warning else "") + (
                 "Project memory: the forbidden-command pattern of these notes is too slow or not valid, so it was "
                 "not checked: " + ", ".join(skipped) + ". Tell the person in one line and fix it with "
                 "`KEPT block <id> --command \"<simpler regex>\"`."
@@ -607,6 +635,8 @@ def on_pre_tool(root: Path, data: dict) -> None:
             elif kept.is_scoped(note) and (kept.mentioned_in(note, said) or any(kept.covers(note, m) for m in mentions)):
                 relevant.append(note)
                 shell_writes_here = shell_writes_here or any(kept.covers(note, w) for w in writes)
+                if kept.phrases(note) and kept.mentioned_in(dict(note, applies_to=""), said):
+                    moment_now.append(note)
     else:
         rel = kept.relative(root, str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or ""))
         guards_notes = tool in WRITE_TOOLS and touches_notes(rel) and kept.fold(rel or "") not in WHOLE_FOLDERS
@@ -655,11 +685,15 @@ def on_pre_tool(root: Path, data: dict) -> None:
         if any(n["id"] not in shown for n in loaded):
             state["shown"] = sorted(shown | {n["id"] for n in loaded})
             save_state(session, state)
+        if moment_now:  # seen earlier in this session, but the moment is now: one short line each, every time
+            again = "Project memory – this is the moment for:\n" + "\n".join(
+                "- " + kept.describe(n, short=True) for n in moment_now[:5])
+            warning = (warning + "\n\n" if warning else "") + again
         say("PreToolUse", warning)
         return
     text = "\n".join(fitted(fresh, 6000))
     lesson_for_command = tool == "Bash" and any(n["kind"] == "lesson" for n in fresh)
-    if tool in WRITE_TOOLS or lesson_for_command or shell_writes_here:
+    if tool in WRITE_TOOLS or lesson_for_command or shell_writes_here or any(n in fresh for n in moment_now):
         # Held back one time, so the note is read before the change is made, not after.
         stop(
             "Project memory – read this before going on. Notes for this place or moment:\n" + text +
@@ -721,8 +755,9 @@ def on_post_tool(root: Path, data: dict) -> None:
         facts = what_happened(root)
         if waiting and facts:
             parts.append(
-                "Project memory: the history just changed. Has what these notes wait for happened now? If so, "
-                "propose ending the note in one line.\n"
+                "Project memory: the history just changed. Has what these notes wait for happened now? If the "
+                "commits or tags clearly show it: end the note now (KEPT end) and tell the person in one line. "
+                "Only when it is not clear, ask.\n"
                 + "\n".join("- waiting: " + kept.describe(n, short=True) + f" – until: {n['ends_when']}" for n in waiting[:10])
                 + "\n" + "\n".join(facts[:8])
             )

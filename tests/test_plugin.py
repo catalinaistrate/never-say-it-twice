@@ -655,15 +655,55 @@ class StartOfSession(Project):
         note = next(n for n in kept.active_notes(self.root) if "api" in n["text"])
         note["ends_on"] = "1 Dec 2020"
         kept.save_note(self.root, note)
-        self.assertFalse(self.stopped(self.edit("src/api/index.js")))  # over already, before any session start
         start = self.hook("session-notes")["additionalContext"]
         self.assertIn("Ended by themselves", start)
         self.assertIn("freeze-api", start)
+        self.assertFalse(self.stopped(self.edit("src/api/index.js")))
         self.assertEqual([n["id"] for n in kept.active_notes(self.root)], ["freeze-ui"])  # "until X" still waits for a yes
         ended = (self.root / ".claude/kept/ended/freeze-api.md").read_text(encoding="utf-8")
         self.assertIn("its end date, 1 Dec 2020, passed", ended)
         self.assertNotIn("freeze-api", (self.root / ".claude/rules/kept/_places.md").read_text(encoding="utf-8"))
         self.assertNotIn("Ended by themselves", self.hook("session-notes")["additionalContext"])
+
+    def test_a_note_that_waited_for_a_tag_ends_when_the_tag_exists(self):
+        self.add("Leave the api alone", "--where", "src/api/**", "--no-edit", "--ends-when", "v2.0.0 is tagged")
+        self.add("Leave the ui alone", "--where", "src/ui/**", "--ends-when", "release 3.1 is out")
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.email=robin@example.invalid", "commit", "-qm", "start"], cwd=self.root, check=True)
+        subprocess.run(["git", "tag", "v2.0.01"], cwd=self.root, check=True)
+        self.assertTrue(self.stopped(self.edit("src/api/index.js")))  # v2.0.01 is another tag
+        subprocess.run(["git", "tag", "v2.0.0"], cwd=self.root, check=True)
+        subprocess.run(["git", "tag", "v3.1"], cwd=self.root, check=True)
+        answer = self.edit("src/api/index.js")
+        self.assertNotEqual(answer.get("permissionDecision"), "deny")
+        self.assertIn("the tag v2.0.0 exists", answer["additionalContext"])
+        self.assertEqual(kept.active_notes(self.root), [])
+        self.assertIn("the tag v3.1 exists", self.kept("list", "--all")[1])
+
+    def test_the_moment_itself_holds_the_command_once_then_reminds_every_time(self):
+        self.add("Show the diff stat and wait for an ok", "--when", "git commit")
+        first = self.bash("git commit -m x")
+        self.assertEqual(first.get("permissionDecision"), "deny")
+        self.assertIn("diff stat", first["permissionDecisionReason"])
+        for _ in range(2):
+            later = self.bash("git commit -m x")
+            self.assertNotIn("permissionDecision", later)
+            self.assertIn("this is the moment for", later["additionalContext"])
+        self.assertEqual(self.bash("git status"), {})
+
+    def test_a_moment_too_long_to_ever_come_up_is_refused(self):
+        code, out = self.kept("add", "--kind", "lesson", "--text", "The server reads X-Api-Key", "--when", "client.py server.py 401 auth header api key")
+        self.assertEqual(code, 2)
+        self.assertIn("too long", out)
+        self.add("Run the linter first", "--when", "git commit", "--when", "open a pull request")
+
+    def test_replacing_says_what_was_replaced(self):
+        self.add("Use tabs")
+        self.assertIn("(Replaces: Use tabs)", self.add("Use two spaces", "--replaces", "tabs"))
+
+    def test_a_moment_can_be_written_with_bars(self):
+        self.add("Use make quick for everyday checks", "--when", "make e2e|run tests")
+        self.assertIn("make quick", self.bash("make e2e").get("permissionDecisionReason", ""))
 
     def test_a_note_naming_a_file_that_is_gone_is_pointed_out(self):
         self.add("Payment handlers live in src/pay/handlers.js")

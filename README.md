@@ -15,10 +15,10 @@ It makes no network calls and no model calls of its own. Claude, in your session
 | Job | How |
 |---|---|
 | Remember what was agreed, and why | When you decide, correct or reject something, also in passing, Claude keeps one short note: the rule, why, where it applies, until when, and where it came from – who said it, when, and their own words. The note is a rule file Claude Code loads by itself in every later session. |
-| Know when a rule stops applying | A note with an end date ends by itself when the date has passed, and Claude says so. A note whose awaited event shows in the latest commits or tags, and a note that names a file or script that is gone, are pointed out. So is a note kept more than 60 days ago in a place where nothing has been committed since. Claude proposes ending or correcting them; you say yes. An ended note leaves the rules folder, so Claude no longer reads it, and stays on record. |
-| Apply a rule only where it belongs | A note for one folder carries that folder in its `paths:`, so Claude Code loads it only when Claude works there. The plugin adds what Claude Code does not cover: before a change to a file Claude has not read yet, the note is shown first and the change is held once; and it comes up when a shell command or your message is about that place. A note for one moment ("before committing") is not a rule file; the plugin brings it up when the moment comes. |
-| Learn from what went wrong | When a command fails and another one works, Claude is asked to keep the working way as a lesson. The lesson comes up the next time someone is about to try the failing way. |
-| Keep the instructions clean | `CLAUDE.md` and `.claude/rules/` are checked for lines that name things that are gone, repeated lines and length – at the start of a session and right after they are changed. The rules are not read out a second time at the start: Claude Code has loaded them already. When a new note is kept, earlier notes and instruction lines on the same subject are shown to Claude to compare, so the old one is replaced and not contradicted. |
+| Know when a rule stops applying | A note with an end date ends by itself when the date has passed, and so does a note that waited for a git tag once that tag exists; Claude says so in one line. When the latest commits clearly show that what another note waited for has happened, Claude ends it and says so; when it is not clear, it asks. A note that names a file or script that is gone is pointed out. So is a note kept more than 60 days ago in a place where nothing has been committed since. Claude proposes ending or correcting them; you say yes. An ended note leaves the rules folder, so Claude no longer reads it, and stays on record. |
+| Apply a rule only where it belongs | A note for one folder carries that folder in its `paths:`, so Claude Code loads it only when Claude works there. The plugin adds what Claude Code does not cover: before a change to a file Claude has not read yet, the note is shown first and the change is held once; and it comes up when a shell command or your message is about that place. A note for one moment ("before committing") is not a rule file; the plugin brings it up when the moment comes: the first such command in a session is held once so the note is read first, and later ones get a one-line reminder. |
+| Learn from what went wrong | When a command fails and another one works, Claude is asked to keep the working way as a lesson; a cause found while tracking down a problem you reported is kept the same way. The lesson comes up the next time someone is about to try the failing way. |
+| Keep the instructions clean | `CLAUDE.md` and `.claude/rules/` are checked for lines that name things that are gone, repeated lines and length – at the start of a session and right after they are changed. The rules are not read out a second time at the start: Claude Code has loaded them already. A rule that is a line in `CLAUDE.md` is changed in that line, so it exists once. When a new note is kept, earlier notes and instruction lines on the same subject are shown to Claude to compare, so the old one is replaced and not contradicted. |
 | Stop a rule being broken again | A note can stop changes in its place (`--no-edit`) or a shell command (a pattern). The action is denied with the reason. A rule that stops a command is always in view, so Claude does not recommend the command either. A block stops what you said and no more: when a block is changed, the plugin makes Claude say what is stopped now that was not before. Lifting a block for one action always asks you to confirm. |
 
 Also:
@@ -130,8 +130,10 @@ solution/                 the plugin
   scripts/hook.py         what Claude is told, and when; what is stopped
   hooks/hooks.json        which moments the plugin listens to
   skills/remembered/      "what do you remember?"
-tests/test_plugin.py      91 automatic tests, standard library only
+tests/test_plugin.py      96 automatic tests, standard library only
 rig/run.py                plays twelve staged situations in real sessions, three tries each, and scores them
+rig/unseen.py             plays 20 situations written by a helper who had read only the challenge brief
+rig/unseen-situations.json  those situations
 .claude/agents/           the two reviewer agents used while building (the breaker, the craftsman)
 docs/DECISIONS.md         what was decided while building, and why
 docs/STATE.md             what is done, how it was checked, what is open
@@ -148,6 +150,7 @@ Run the rig (starts real Claude sessions on throwaway projects it creates and de
 
 ```bash
 python3 rig/run.py --tries 3
+python3 rig/unseen.py --tries 3
 ```
 
 ## How it was built
