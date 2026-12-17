@@ -40,4 +40,3 @@ Known limits:
 ## Open
 
 - For the owner to confirm: a rule that waits for something now ends without asking when the wait is plainly over (see `docs/DECISIONS.md`, 6 Dec 2026).
-- For the owner to confirm: the two changes after the blind test on three model sizes (see `docs/DECISIONS.md`, 17 Dec 2026).
