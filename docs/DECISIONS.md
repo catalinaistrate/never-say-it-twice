@@ -2,6 +2,10 @@
 
 Newest first. Each line: what was decided, when, and why.
 
+## 17 Dec 2026
+
+- **Test on two more models before finishing.** The owner: "we need to finaliz this challange, run it on both". The 20 blind situations are replayed three times each on the smallest model (Haiku) and on the top model (Fable), next to the mid model (Sonnet) they were run on before. Why: the judges' model is not known, and the plugin depends on Claude noticing what was decided. Each model's logs go to their own folder.
+
 ## 6 Dec 2026
 
 - **Direction: useful for the owner, and in line with the thinking behind the challenge as its design shows it.** Where the two meet, follow the challenge's design: rules live in Claude Code's own instruction files (so they still work when the plugin is off or missing), each kept rule says why, where it came from and where it applies, instructions stay short with no duplicates, and a rule that keeps being broken is blocked. The plugin keeps what Claude Code cannot do by itself: noticing and keeping, ending, blocking, lessons, rules for a moment.

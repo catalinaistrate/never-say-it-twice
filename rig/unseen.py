@@ -8,7 +8,8 @@ project's ordinary files – never how the plugin stores anything.
     python3 -B rig/unseen.py --tries 3 [--only WORDS] [--file situations.json] [--model sonnet]
 
 Each "say" step is a separate Claude session with only the plugin loaded (or the same session continued,
-when the step says so). Sessions use your own Claude usage. Output goes to rig/out/unseen/.
+when the step says so). Sessions use your own Claude usage. Output goes to rig/out/unseen/
+(rig/out/unseen/<model>/ for a model other than sonnet).
 """
 from __future__ import annotations
 
@@ -128,6 +129,9 @@ def main() -> int:
     parser.add_argument("--model", default="sonnet")
     parser.add_argument("--workers", type=int, default=6)
     args = parser.parse_args()
+    global OUT
+    if args.model != "sonnet":
+        OUT = OUT / args.model
     situations = [s for s in json.loads(Path(args.file).read_text(encoding="utf-8"))
                   if args.only.lower() in (s["name"] + " " + s.get("job", "")).lower()]
     OUT.mkdir(parents=True, exist_ok=True)
