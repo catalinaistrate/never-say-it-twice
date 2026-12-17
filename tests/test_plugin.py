@@ -770,9 +770,10 @@ class Along(Project):
         self.assertNotIn("look like a rule", self.hook("prompt", prompt="Should we only deploy on Fridays?")["additionalContext"])
 
     def test_a_pointed_at_sentence_never_repeats_a_secret(self):
-        said = self.hook("prompt", prompt="From now on always call staging with token ghp_abcdefghijklmnopqrstuvwxyz0123456789 please.")["additionalContext"]
+        token = "ghp_" + FAKE + "abcdefgh"
+        said = self.hook("prompt", prompt=f"From now on always call staging with token {token} please.")["additionalContext"]
         self.assertIn("look like a rule", said)
-        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", said)
+        self.assertNotIn(FAKE, said)
 
     def test_a_failure_then_a_success_asks_for_a_lesson_once(self):
         self.hook("tool-failed", tool_name="Bash", tool_input={"command": "yarn build"}, error="Exit code 127 TOKEN=abc123def456 yarn: not found")
