@@ -4,6 +4,7 @@ Newest first. Each line: what was decided, when, and why.
 
 ## 17 Dec 2026
 
+- **Public repo, no video.** The owner: "We can do this, the video is not needed anymore" – a public repo of her own on GitHub, after a sweep of every commit for private data and keys, and the README install line filled in. Repo: `catalinaistrate/never-say-it-twice`, `main` only. The starter kit stays as a second remote named `starter`.
 - **Test on two more models before finishing.** The owner: "we need to finaliz this challange, run it on both". The 20 blind situations are replayed three times each on the smallest model (Haiku) and on the top model (Fable), next to the mid model (Sonnet) they were run on before. Why: the judges' model is not known, and the plugin depends on Claude noticing what was decided. Each model's logs go to their own folder.
 - **Results, 17 Dec 2026, before any change:** top model 58 of 60, small model 54 of 60 (mid model was 58 of 60 on 6 Dec 2026). Read one by one: three misses were our test being too strict, not the plugin – a correct probe script that mentioned the old header only in a comment (top model twice, small model three times), a typo fixed in the test's own hidden copy, a suite that was run and then tidied away. Those checks now look at the real header line and keep their proof inside `.git/`; what they judge is unchanged.
 - **Changed by Claude after this test, for the owner to confirm:**

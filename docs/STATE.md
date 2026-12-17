@@ -1,6 +1,6 @@
 # Where this stands
 
-Last changed: 17 Dec 2026. Deadline was Wed 9 Dec 2026, 12:00 CET – nothing has been handed in; whether the hand-in is still open is for the owner to say.
+Last changed: 17 Dec 2026. Deadline was Wed 9 Dec 2026, 12:00 CET. Pushed to the public repo on 17 Dec 2026, after the deadline; submitting it in the hackathons app is the owner's step.
 
 ## Built and checked
 
@@ -28,7 +28,8 @@ Known limits:
 ## Not done yet
 
 - Part 2 of the longer try: the owner uses the plugin herself for about half an hour.
-- Demo video (up to 3 minutes) and our own public repo – both need a go. The install line in the README still has the placeholder `OWNER/REPO`.
+- Demo video: not needed (owner, 17 Dec 2026).
+- Public repo: github.com/catalinaistrate/never-say-it-twice, made public on 17 Dec 2026 with the owner's go; the README install line points at it. Submitting the entry in the hackathons app is the owner's step.
 
 ## Later (after 9 Dec 2026)
 
@@ -40,4 +41,3 @@ Known limits:
 
 - For the owner to confirm: a rule that waits for something now ends without asking when the wait is plainly over (see `docs/DECISIONS.md`, 6 Dec 2026).
 - For the owner to confirm: the two changes after the blind test on three model sizes (see `docs/DECISIONS.md`, 17 Dec 2026).
-- For the owner to say: whether the hand-in is still open; if it is, the public repo and the demo video need her go.

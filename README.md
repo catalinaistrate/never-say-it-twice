@@ -37,10 +37,10 @@ Also:
 You need Claude Code, git, and Python 3.9 or newer as `python3` (macOS and Linux have it; Windows is untested).
 
 ```
-/plugin install never-say-it-twice --marketplace OWNER/REPO
+/plugin install never-say-it-twice --marketplace catalinaistrate/never-say-it-twice
 ```
 
-`OWNER/REPO` is this repository on GitHub. To try it from a checkout without installing, with nothing of your own setup loaded:
+To try it from a checkout without installing, with nothing of your own setup loaded:
 
 ```bash
 ./try-plugin ~/some-project
