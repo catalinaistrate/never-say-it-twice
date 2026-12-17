@@ -1,6 +1,6 @@
 # Where this stands
 
-Last changed: 17 Dec 2026. Deadline was Wed 9 Dec 2026, 12:00 CET. Pushed to the public repo on 17 Dec 2026, after the deadline; submitting it in the hackathons app is the owner's step.
+Last changed: 17 Dec 2026. Deadline was Wed 9 Dec 2026, 12:00 CET. Pushed to the public repo and submitted in the hackathons app by the owner on 17 Dec 2026, after the deadline.
 
 ## Built and checked
 
@@ -29,7 +29,7 @@ Known limits:
 
 - Part 2 of the longer try: the owner uses the plugin herself for about half an hour.
 - Demo video: not needed (owner, 17 Dec 2026).
-- Public repo: github.com/catalinaistrate/never-say-it-twice, made public on 17 Dec 2026 with the owner's go; the README install line points at it. Submitting the entry in the hackathons app is the owner's step.
+- Public repo: github.com/catalinaistrate/never-say-it-twice, made public on 17 Dec 2026 with the owner's go; the README install line points at it. The owner submitted the entry in the hackathons app on 17 Dec 2026.
 
 ## Later (after 9 Dec 2026)
 
