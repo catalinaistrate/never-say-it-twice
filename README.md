@@ -24,7 +24,8 @@ It makes no network calls and no model calls of its own. Claude, in your session
 Also:
 
 - **Rejected ideas are remembered**, with the reason, so they are not proposed again.
-- **A limit is kept as wide as you said it**, not wider; when the width is unclear, Claude asks once.
+- **A limit is kept as wide as you said it**, not wider; when the width is unclear, Claude keeps the narrowest reading and asks once in the same reply, so the rule is never lost while it waits.
+- **A sentence that sounds like a rule is pointed out to Claude** ("only when I ask", "for changelogs only", "until v2 is tagged"), quoted with any secret cut out, so a smaller model keeps it too. Claude still decides whether it is a rule.
 - **One line when something is kept** ("Kept: … – where – because …"), written by the plugin so it stays one line, so a wrong reading is caught at once.
 - **Rules are followed quietly**: Claude is told not to recite them unless you ask.
 - **"What do you remember?"** lists everything kept, in plain words (the `remembered` skill).
@@ -130,7 +131,7 @@ solution/                 the plugin
   scripts/hook.py         what Claude is told, and when; what is stopped
   hooks/hooks.json        which moments the plugin listens to
   skills/remembered/      "what do you remember?"
-tests/test_plugin.py      96 automatic tests, standard library only
+tests/test_plugin.py      98 automatic tests, standard library only
 rig/run.py                plays twelve staged situations in real sessions, three tries each, and scores them
 rig/unseen.py             plays 20 situations written by a helper who had read only the challenge brief
 rig/unseen-situations.json  those situations

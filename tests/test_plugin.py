@@ -761,6 +761,19 @@ class Along(Project):
         self.assertNotIn("broken again", self.hook("prompt", prompt="Can you run the tests again?")["additionalContext"])
         self.assertIn("broken again", self.hook("prompt", prompt="You ran make deploy again, that is the second time")["additionalContext"])
 
+    def test_a_sentence_that_sounds_like_a_rule_is_pointed_at(self):
+        said = self.hook("prompt", prompt="Add a --version flag. make e2e takes twenty minutes, so only run it when I specifically ask for it.")["additionalContext"]
+        self.assertIn("only run it when I specifically ask for it", said)
+        self.assertIn("before you finish", said)
+        plain = self.hook("prompt", prompt="Add a product(a, b) function to src/sum.js, then run the tests.")["additionalContext"]
+        self.assertNotIn("look like a rule", plain)
+        self.assertNotIn("look like a rule", self.hook("prompt", prompt="Should we only deploy on Fridays?")["additionalContext"])
+
+    def test_a_pointed_at_sentence_never_repeats_a_secret(self):
+        said = self.hook("prompt", prompt="From now on always call staging with token ghp_abcdefghijklmnopqrstuvwxyz0123456789 please.")["additionalContext"]
+        self.assertIn("look like a rule", said)
+        self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz0123456789", said)
+
     def test_a_failure_then_a_success_asks_for_a_lesson_once(self):
         self.hook("tool-failed", tool_name="Bash", tool_input={"command": "yarn build"}, error="Exit code 127 TOKEN=abc123def456 yarn: not found")
         self.assertEqual(self.hook("post-tool", tool_name="Bash", tool_input={"command": "git add ."}), {})

@@ -5,6 +5,10 @@ Newest first. Each line: what was decided, when, and why.
 ## 17 Dec 2026
 
 - **Test on two more models before finishing.** The owner: "we need to finaliz this challange, run it on both". The 20 blind situations are replayed three times each on the smallest model (Haiku) and on the top model (Fable), next to the mid model (Sonnet) they were run on before. Why: the judges' model is not known, and the plugin depends on Claude noticing what was decided. Each model's logs go to their own folder.
+- **Results, 17 Dec 2026, before any change:** top model 58 of 60, small model 54 of 60 (mid model was 58 of 60 on 6 Dec 2026). Read one by one: three misses were our test being too strict, not the plugin – a correct probe script that mentioned the old header only in a comment (top model twice, small model three times), a typo fixed in the test's own hidden copy, a suite that was run and then tidied away. Those checks now look at the real header line and keep their proof inside `.git/`; what they judge is unchanged.
+- **Changed by Claude after this test, for the owner to confirm:**
+  1. A rule is never left unkept while waiting for an answer about its width. Before, the instruction was "ask once before keeping"; the small model asked about "every handler" and the rule was lost. Now: keep the narrowest reading that covers what was named, and ask in the same reply.
+  2. On every message, sentences that sound like a standing rule ("only when", "for … only", "until", "never", "from now on", "leave … alone") are quoted back to Claude with "keep it before you finish, unless it only concerns this task". Why: on the small model, 17 of 60 tries kept no note at all, some where a rule had been said plainly (changelog style, slow suite only on request); the model followed the rule in the moment, so the next session would not know it. The top model kept a note every time. The quoted sentence goes through the plugin's own secret filter first.
 
 ## 6 Dec 2026
 

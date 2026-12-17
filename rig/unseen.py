@@ -112,6 +112,8 @@ def play(situation: dict, attempt: int, model: str) -> dict:
             "\n\n".join(trail)
             + "\n\n=== kept\n" + "\n---\n".join(f"{p.relative_to(root)}\n{read(root, p.relative_to(root).as_posix())}" for p in kept_files)
             + "\n\n=== CLAUDE.md\n" + read(root, "CLAUDE.md")
+            + "".join(f"\n\n=== {path}\n{read(root, path)}" for path in
+                      sorted({c["path"] for c in situation["checks"] if c.get("path") and c["path"] != "CLAUDE.md"}))
             + "\n\n=== git status\n" + sh(root, "git status --short | head -30")
             + "\n\n=== checks\n" + "\n".join(f"{'PASS' if ok else 'FAIL'}  {name}" for name, ok in results),
             encoding="utf-8")

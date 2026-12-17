@@ -48,6 +48,14 @@ AGAIN = re.compile(
     r"\byou\b[^.?!\n]{0,60}\b(did|ran|used|touched|changed|broke|deleted|pushed|committed|added|edited)\b[^.?!\n]{0,60}\bagain\b|"
     r"\bagain\b[^.?!\n]{0,40}\b(although|even though|despite)\b)"
 )
+# Sentences that usually carry a standing rule ("only when I ask", "for changelogs only", "until v2 is tagged",
+# "never …", "from now on …"). Only used to point Claude at the sentence: Claude still decides whether it is a rule.
+RULE_LIKE = re.compile(
+    r"(?i)(\bonly\b[^.?!\n]{0,40}\b(when|if|for|in|on|after|before|on request)\b|\bfor [^.?!\n]{1,40}\bonly\b|\buntil\b|\bfrom now on\b|"
+    r"\b(always|never)\b|\bno more\b|\bnot anymore\b|\bany ?more\b|\binstead of\b|\bstays?\b|"
+    r"\b(don't|do not|stop) (use|run|touch|change|add|write|call|put|edit)|\bwants? every\b|\bevery (handler|file|test|endpoint|page)\b|"
+    r"\b(we|i) (decided|agreed|chose|picked|went with)\b|\bleave [^.?!\n]{1,40}\balone\b)"
+)
 # Shell commands that fail or succeed in the normal course of looking around: nothing to learn from those.
 LOOKING_AROUND = re.compile(
     r"^\s*(cd|grep|rg|ls|cat|find|test|\[|diff|which|command -v|head|tail|pwd|echo|"
@@ -105,7 +113,7 @@ Do not keep one-off instructions that only matter for the current task, or anyth
 How to keep it:
 - `--why` is the reason they gave. If they gave none, ask in one short question, or pass "not said".
 - `--said`: the sentence in which they said it, copied as they wrote it – so anyone can later see where the rule came from. Leave it out for a `lesson` you worked out yourself. If it did not come from this conversation, add `--source "<where from>"`.
-- `--where`: exactly as wide as they said, never wider. "Not on this page" is that page's file, not the whole project. If you cannot tell how wide they meant, ask once before keeping. Leave `--where` out only when they meant everywhere.
+- `--where`: exactly as wide as they said, never wider. "Not on this page" is that page's file, not the whole project. If you cannot tell how wide they meant, keep it now at the narrowest reading that still covers what they named, and in the same reply ask once whether it should be wider. Never leave a rule unkept while you wait for an answer. Leave `--where` out only when they meant everywhere.
 - `--when`: for a rule about a moment or a kind of task, not a place ("before committing", "when writing a migration"): the few words that will appear in the request or the command at that moment (`--when "git commit"`, `--when "migration"`). Each `--when` is one to three words; repeat `--when` for several. Such a note comes up then and stays quiet otherwise.
 - If they named an end ("until the release", "this week", "until X is merged"), pass `--ends-when` or `--ends-on`.
 - "Do not touch <place>" rules: add `--no-edit`, so a change there is stopped, not just discouraged.
@@ -566,6 +574,16 @@ def forbidden_hits(notes: list[dict], said: str) -> tuple[set[str], list[str]]:
 
 # ---------------------------------------------------------------- the moments
 
+def rule_sentences(prompt: str, most: int = 3) -> list[str]:
+    """The sentences of a message that look like a standing rule, shortened, at most `most`."""
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+|\s+[\u2013\u2014-]\s+", prompt):
+        sentence = sentence.strip()
+        if 8 <= len(sentence) and RULE_LIKE.search(sentence) and not sentence.endswith("?"):
+            found.append(sentence if len(sentence) <= 240 else sentence[:237] + "...")
+    return found[:most]
+
+
 def on_prompt(root: Path, data: dict) -> None:
     prompt = str(data.get("prompt", ""))
     session = str(data.get("session_id", ""))
@@ -574,6 +592,14 @@ def on_prompt(root: Path, data: dict) -> None:
         "after this task, keep it with KEPT add (as wide as they said, with the reason) and say so in one line. "
         "Otherwise carry on."
     ]
+    rule_like = [kept.scrub(sentence, root)[0] for sentence in rule_sentences(prompt)]
+    if rule_like:
+        parts.append(
+            "Project memory: these words in the message look like a rule that should still hold in the next session:\n"
+            + "\n".join(f"  \u201c{sentence}\u201d" for sentence in rule_like)
+            + "\nUnless it only concerns this one task (or a note already says it), keep it with KEPT add before you "
+            "finish – even if you also follow it now – and give the Kept line."
+        )
     if AGAIN.search(prompt):
         parts.append(
             "Project memory: this message may say that a rule was broken again. If so, do not answer with another "
