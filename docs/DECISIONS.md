@@ -9,6 +9,7 @@ Newest first. Each line: what was decided, when, and why.
 - **Changed by Claude after this test, for the owner to confirm:**
   1. A rule is never left unkept while waiting for an answer about its width. Before, the instruction was "ask once before keeping"; the small model asked about "every handler" and the rule was lost. Now: keep the narrowest reading that covers what was named, and ask in the same reply.
   2. On every message, sentences that sound like a standing rule ("only when", "for … only", "until", "never", "from now on", "leave … alone") are quoted back to Claude with "keep it before you finish, unless it only concerns this task". Why: on the small model, 17 of 60 tries kept no note at all, some where a rule had been said plainly (changelog style, slow suite only on request); the model followed the rule in the moment, so the next session would not know it. The top model kept a note every time. The quoted sentence goes through the plugin's own secret filter first.
+- **Results after the change, 17 Dec 2026:** mid model 60 of 60, small model 58 of 60. The small model's two misses: the test project's "safe" reset script only makes a marker file, and the model refused to run it as if it restored data; the rule was kept and the forbidden script was not run. Tries with no note at all on the small model went from 27 to 20 of 60; the rest are tries where the rule was changed in `CLAUDE.md` or nothing went wrong.
 
 ## 6 Dec 2026
 
